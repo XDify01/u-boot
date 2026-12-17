@@ -13,7 +13,7 @@
 #define EXYNOS_G_DNL_UMS_VENDOR_NUM	0x0525
 #define EXYNOS_G_DNL_UMS_PRODUCT_NUM	0xA4A5
 
-int g_dnl_bind_fixup(struct usb_device_descriptor *dev, const char *name)
+__weak int g_dnl_bind_fixup(struct usb_device_descriptor *dev, const char *name)
 {
 	if (!strcmp(name, "usb_dnl_thor")) {
 		put_unaligned(EXYNOS_G_DNL_THOR_VENDOR_NUM, &dev->idVendor);

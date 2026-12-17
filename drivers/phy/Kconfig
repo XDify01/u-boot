@@ -278,6 +278,16 @@ config PHY_EXYNOS_USBDRD
 	help
 	  Enable USB DRD PHY support for Exynos SoC series.
 
+config PHY_EXYNOS9610_USBDRD
+	bool "Exynos 9610 USB DRD PHY driver (USB 2.0)"
+	depends on PHY
+	depends on ARCH_EXYNOS
+	help
+	  Enable the USB 2.0 (UTMI+) part of the USB DRD PHY found on the
+	  Exynos 9610 and 9611, as used by the Samsung Galaxy A51. The USB 3.0
+	  PIPE3 PHY is kept isolated. The driver also requests the USB clocks
+	  itself, as there is no clock driver for this SoC yet.
+
 config PHY_NPCM_USB
 	bool "Nuvoton NPCM USB PHY support"
 	depends on PHY

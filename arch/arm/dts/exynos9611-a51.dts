@@ -158,5 +158,42 @@
 				samsung,pin-pud = <0>;
 			};
 		};
+
+		/*
+		 * USB 2.0 device port (vendor exynos9610.dts usb@13200000 and
+		 * phy@131D0000). Only the UTMI+ PHY is used; the PIPE3 PHY
+		 * at 0x131f0000 stays isolated, as Samsung's kernel keeps it.
+		 */
+		usbdrd: usb@13200000 {
+			compatible = "samsung,exynos9610-dwusb3";
+			ranges = <0x0 0x13200000 0x10000>;
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			usbdrd_dwc3: usb@0 {
+				compatible = "snps,dwc3";
+				reg = <0x0 0x10000>;
+				phys = <&usbdrd_phy 0>;
+				phy-names = "usb2-phy";
+				dr_mode = "peripheral";
+				maximum-speed = "high-speed";
+				snps,dis-u2-freeclk-exists-quirk;
+				snps,dis_enblslpm_quirk;
+			};
+		};
+
+		/*
+		 * The PMU and CMU ranges stand in for a syscon and a clock
+		 * driver, which the 9610 does not have in U-Boot yet.
+		 */
+		usbdrd_phy: phy@131d0000 {
+			compatible = "samsung,exynos9610-usbdrd-phy";
+			reg = <0x131d0000 0x200>,
+			      <0x11860000 0x1000>,
+			      <0x13030000 0x4000>,
+			      <0x12100000 0x4000>;
+			reg-names = "phy", "pmu", "cmu_usb", "cmu_top";
+			#phy-cells = <1>;
+		};
 	};
 };

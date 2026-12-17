@@ -24,11 +24,33 @@ Status (milestone 1)
 - The console then prints a banner and ``CurrentEL = N``, the load and
   relocation addresses, the timer frequency, what S-Boot passed in ``x0``
   and the DRAM banks.
-- Not yet supported: buttons, clocks, pinctrl, USB, UFS, EFI, watchdog.
+- Not yet supported (milestone 1): buttons, clocks, pinctrl, USB, UFS,
+  EFI, watchdog. Milestone 2 added the volume keys and a boot menu,
+  milestone 3 the USB port (see below).
 
 The DRAM banks in ``exynos9611-a51.dts`` are the ones S-Boot reports on a
 6 GB SM-A515F with bootloader revision 8. The gaps below 4 GiB are firmware
 carve-outs. U-Boot relocates to the largest bank, above 4 GiB.
+
+USB (milestone 3)
+-----------------
+The USB 2.0 port works in device mode: ``phy-exynos9610-usbdrd`` brings up
+the UTMI+ PHY (the USB 3.0 PIPE3 PHY stays isolated, as in Samsung's
+kernel) and the DWC3 controller at ``0x13200000`` is driven by
+``dwc3-generic``. There is no 9610 clock driver yet, so the PHY driver
+requests the USB clocks in CMU_USB and CMU_TOP itself.
+
+- At boot, ``a51usb boot 15`` waits up to 15 seconds for a PC and then
+  adds a CDC ACM serial console (``usbacm``) next to the screen. A volume
+  key skips the wait; holding Volume Down while U-Boot starts keeps USB
+  off. The PC sees ``0525:a4a7`` (``/dev/ttyACM0`` on Linux).
+- ``a51usb fastboot`` runs fastboot from RAM only: nothing writes to the
+  UFS. The buffer is 256 MiB at ``0x90000000``. ``fastboot boot`` starts
+  the downloaded image with ``a51chain``: an Android boot image is
+  unpacked, and a raw payload (such as a new ``u-boot.bin``) is started
+  as is, with the ``x0`` S-Boot passed. Fastboot shows up as
+  ``18d1:4ee0``.
+- ``a51usb status`` prints the USB clock, PHY and controller registers.
 
 Building
 --------
