@@ -1,0 +1,67 @@
+.. SPDX-License-Identifier: GPL-2.0+
+
+Samsung Galaxy A51 (SM-A515F)
+=============================
+
+Overview
+--------
+The Galaxy A51 (SM-A515F) uses the Exynos 9611 SoC (``exynos9610`` in the
+kernel). U-Boot runs as the payload of Samsung's S-Boot: it replaces the
+kernel inside the boot image, the same slot uniLoader uses, and is loaded
+and started by S-Boot like a Linux ``Image``.
+
+Status (milestone 1)
+--------------------
+- The board starts from S-Boot with ``CONFIG_POSITION_INDEPENDENT``.
+- There is no serial console. U-Boot writes ``0x1281`` to the DECON-F
+  ``HW_SW_TRIG_CONTROL`` register (``0x148b0070``) so the panel shows the
+  framebuffer S-Boot left running at ``0xca000000`` (1080x2400, 32 bpp),
+  and uses it as a simple framebuffer with a 16x32 font.
+- Before relocation, a green band is drawn at the top of the screen with
+  one white block per exception level. The video console clears it when it
+  starts, so a photo that still shows the band means U-Boot stopped between
+  board_early_init_f() and the console.
+- The console then prints a banner and ``CurrentEL = N``, the load and
+  relocation addresses, the timer frequency, what S-Boot passed in ``x0``
+  and the DRAM banks.
+- Not yet supported: buttons, clocks, pinctrl, USB, UFS, EFI, watchdog.
+
+The DRAM banks in ``exynos9611-a51.dts`` are the ones S-Boot reports on a
+6 GB SM-A515F with bootloader revision 8. The gaps below 4 GiB are firmware
+carve-outs. U-Boot relocates to the largest bank, above 4 GiB.
+
+Building
+--------
+.. prompt:: bash $
+
+	export CROSS_COMPILE=aarch64-linux-gnu-
+	make O=.output a51_defconfig
+	make O=.output -j$(nproc)
+
+The result is ``.output/u-boot.bin``, which starts with an arm64 ``Image``
+header.
+
+Packing
+-------
+The image is packed like uniLoader in the A51 Arch Linux ARM builder: the
+U-Boot binary replaces the kernel of a cleaned stock boot image (header
+version 2, ``firmware/boot-clean.img``), using ``repack_bootimg.py`` from
+galaxy-a51-mainline. With the builder checked out:
+
+.. prompt:: bash $
+
+	board/samsung/a51/pack-boot.sh <builder root> .output/u-boot.bin out/
+
+This writes ``out/u-boot-a51.img`` and ``out/u-boot-a51.tar`` (a ustar
+archive holding ``boot.img``).
+
+Flashing
+--------
+Flash ``u-boot-a51.tar`` in the AP slot from Download mode with
+Odin, or the image with Heimdall:
+
+.. prompt:: bash $
+
+	heimdall flash --BOOT u-boot-a51.img
+
+Flashing the previous boot image the same way brings the phone back.

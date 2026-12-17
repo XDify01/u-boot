@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Samsung Galaxy A51 (SM-A515F, Exynos 9611) - minimal U-Boot device tree
+ *
+ * Milestone 1: just enough for U-Boot to run as the S-Boot payload and
+ * print to the panel through the framebuffer that S-Boot leaves running.
+ * Clocks, pinctrl, UFS and USB come in later milestones.
+ *
+ * The memory banks are the ones the stock S-Boot hands to the kernel on
+ * a 6 GB A515F (bootloader rev 8), as recorded in the mainline A51 tree
+ * (baoanh1123/linux-a51, exynos9611-a51.dts). The holes between the
+ * banks below 4 GiB are firmware carve-outs and must never be touched.
+ */
+
+/dts-v1/;
+
+/ {
+	model = "Samsung Galaxy A51 (SM-A515F)";
+	compatible = "samsung,a51", "samsung,exynos9610";
+	#address-cells = <2>;
+	#size-cells = <1>;
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		/*
+		 * Set up and kept scanning by S-Boot. Same buffer the
+		 * working uniLoader draws into (board-a51.c): 1080x2400,
+		 * 32 bpp, pitch 1080 * 4.
+		 */
+		framebuffer@ca000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0xca000000 0x9e3400>;
+			width = <1080>;
+			height = <2400>;
+			stride = <4320>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	memory@80000000 {
+		device_type = "memory";
+		reg = <0x0 0x80000000 0x3ab00000>,
+		      <0x0 0xc0000000 0x20000000>,
+		      <0x0 0xe1900000 0x1e700000>,
+		      <0x8 0x80000000 0x80000000>,
+		      <0x9 0x00000000 0x80000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <1>;
+		ranges;
+
+		framebuffer@ca000000 {
+			reg = <0x0 0xca000000 0x9e3400>;
+			no-map;
+		};
+	};
+
+	/*
+	 * The firmware programs CNTFRQ_EL0, but keep the frequency here as
+	 * well (26 MHz, vendor exynos9610.dts) so U-Boot does not depend on it.
+	 */
+	timer {
+		compatible = "arm,armv8-timer";
+		clock-frequency = <26000000>;
+	};
+};

@@ -2,7 +2,7 @@ if ARCH_EXYNOS
 
 config BOARD_COMMON
 	def_bool y
-	depends on !TARGET_SMDKV310 && !TARGET_ARNDALE && !TARGET_EXYNOS_MOBILE && !TARGET_E850_96
+	depends on !TARGET_SMDKV310 && !TARGET_ARNDALE && !TARGET_EXYNOS_MOBILE && !TARGET_E850_96 && !TARGET_SAMSUNG_A51
 
 config SPI_BOOTING
 	bool
@@ -260,6 +260,18 @@ config TARGET_EXYNOS_MOBILE
 	select LINUX_KERNEL_IMAGE_HEADER
 	select OF_CONTROL
 
+config TARGET_SAMSUNG_A51
+	bool "Samsung Galaxy A51 (SM-A515F, Exynos 9611)"
+	select ARM64
+	select BOARD_EARLY_INIT_F
+	select BOARD_LATE_INIT
+	select LINUX_KERNEL_IMAGE_HEADER
+	select OF_CONTROL
+	help
+	  Support for the Samsung Galaxy A51 (SM-A515F), Exynos 9611 SoC.
+	  U-Boot is loaded by Samsung's S-Boot as the kernel of the boot
+	  image and uses the framebuffer that S-Boot leaves running.
+
 config SYS_SOC
 	default "exynos"
 
@@ -286,5 +298,6 @@ source "board/samsung/espresso7420/Kconfig"
 source "board/samsung/axy17lte/Kconfig"
 source "board/samsung/e850-96/Kconfig"
 source "board/samsung/exynos-mobile/Kconfig"
+source "board/samsung/a51/Kconfig"
 
 endif

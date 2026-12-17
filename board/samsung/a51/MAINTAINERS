@@ -1,0 +1,8 @@
+SAMSUNG GALAXY A51 (SM-A515F, EXYNOS 9611)
+M:	XDify01 (GitHub)
+S:	Maintained
+F:	arch/arm/dts/exynos9611-a51.dts
+F:	board/samsung/a51/
+F:	configs/a51_defconfig
+F:	doc/board/samsung/a51.rst
+F:	include/configs/a51.h
