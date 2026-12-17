@@ -5,4 +5,5 @@ F:	arch/arm/dts/exynos9611-a51.dts
 F:	board/samsung/a51/
 F:	configs/a51_defconfig
 F:	doc/board/samsung/a51.rst
+F:	drivers/phy/phy-exynos9610-usbdrd.c
 F:	include/configs/a51.h

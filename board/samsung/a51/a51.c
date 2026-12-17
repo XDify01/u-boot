@@ -6,7 +6,8 @@
  * the boot image, the same way uniLoader does. There is no serial console
  * on this phone, so everything goes to the framebuffer S-Boot leaves
  * scanning out. Milestone 2 adds the volume keys (driving the boot menu),
- * an on-screen key test and reboot through the PMU.
+ * an on-screen key test and reboot through the PMU. Milestone 3 adds the
+ * USB port (a51-usb.c): a USB serial console and fastboot from RAM.
  *
  * Based on board/samsung/exynos-mobile (Kaustabh Chakraborty).
  */
@@ -31,6 +32,8 @@
 #include <timestamp.h>
 #include <version.h>
 #include <video.h>
+
+#include "a51.h"
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -247,7 +250,7 @@ int board_init(void)
 	return 0;
 }
 
-static void a51_sync_video(void)
+void a51_sync_video(void)
 {
 	struct udevice *dev;
 
@@ -282,7 +285,7 @@ int board_late_init(void)
 
 	printf("\n");
 	printf("================================================\n");
-	printf("  U-Boot A51 M2  %s\n", PLAIN_VERSION);
+	printf("  U-Boot A51 M3  %s\n", PLAIN_VERSION);
 	printf("  Samsung Galaxy A51 (SM-A515F, Exynos 9611)\n");
 	printf("  built %s %s\n", U_BOOT_DATE, U_BOOT_TIME);
 	printf("================================================\n\n");
@@ -326,6 +329,8 @@ int board_late_init(void)
 	printf("  GPA1 from S-Boot: CON 0x%08x DAT 0x%02x PUD 0x%08x\n",
 	       readl(gpa1 + A51_GPIO_CON), readl(gpa1 + A51_GPIO_DAT) & 0xff,
 	       readl(gpa1 + A51_GPIO_PUD));
+	printf("\n");
+	a51_usb_print_boot_status();
 	printf("\n");
 	a51_sync_video();
 
