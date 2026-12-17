@@ -8,6 +8,9 @@
  * scanning out. Milestone 2 adds the volume keys (driving the boot menu),
  * an on-screen key test and reboot through the PMU. Milestone 3 adds the
  * USB port (a51-usb.c): a USB serial console and fastboot from RAM.
+ * Milestone 4 adds UFS (a51-ufs.c). Milestone 5 adds the power key, power
+ * off (PMU PS_HOLD, with the PMIC reached through the APM firmware) and
+ * a watchdog fallback for reset.
  *
  * Based on board/samsung/exynos-mobile (Kaustabh Chakraborty).
  */
@@ -15,6 +18,8 @@
 #include <asm/armv8/mmu.h>
 #include <button.h>
 #include <command.h>
+#include <env.h>
+#include <exynos_acpm.h>
 #include <asm/io.h>
 #include <asm/sections.h>
 #include <asm/system.h>
@@ -32,6 +37,8 @@
 #include <timestamp.h>
 #include <version.h>
 #include <video.h>
+#include <wdt.h>
+#include <power/pmic.h>
 
 #include "a51.h"
 
@@ -52,20 +59,50 @@ DECLARE_GLOBAL_DATA_PTR;
 #define A51_GPIO_DAT			0x4
 #define A51_GPIO_PUD			0x8
 
+#define A51_GPA1_POWER_BIT		BIT(7)
+
 /*
  * PMU (vendor exynos9610.dts system-controller@11860000). Reboot the way
  * the stock kernel does (exynos-reboot.c, sec_reboot.c): tell S-Boot why
  * in INFORM3, mark a normal reboot in INFORM2 so S-Boot does not fall into
- * the charge-only mode, then pull SWRESET.
+ * the charge-only mode, then pull SWRESET. Power off drops PS_HOLD, after
+ * INFORM2 is set to the "power off / charging" magic: should the phone
+ * come back up on its own (a charger is plugged in), S-Boot then shows
+ * the charging screen instead of booting.
  */
 #define A51_PMU_BASE			0x11860000
 #define A51_PMU_SWRESET			0x0400
+#define A51_PMU_RST_STAT		0x0404
+#define A51_PMU_DISABLE_WDT		0x0408
+#define A51_PMU_MASK_WDT_RESET		0x040c
 #define A51_PMU_INFORM2			0x0808
 #define A51_PMU_INFORM3			0x080c
+#define A51_PMU_PS_HOLD_CONTROL		0x330c
+#define A51_PS_HOLD_DATA		BIT(8)
 #define A51_REBOOT_MAGIC_SHIFT		16
 #define A51_REBOOT_MAGIC_NORMAL		0x4e
+#define A51_REBOOT_MAGIC_POWEROFF	0x70
 #define A51_RESET_REASON_UNKNOWN	0x12345670
 #define A51_RESET_REASON_DOWNLOAD	0x12345671
+
+/*
+ * S2MPU09 registers (vendor s2mpu09.h, rtc-s2mp.h), as block << 8 | reg:
+ * block 0 is the common block, 1 the PMIC, 2 the RTC.
+ */
+#define S2MPU09_PMICID			0x000
+#define S2MPU09_PM_STATUS1		0x10a
+#define S2MPU09_PM_PWRONSRC		0x10c
+#define S2MPU09_PM_OFFSRC		0x10d
+#define S2MPU09_RTC_WTSR_SMPL		0x201
+#define S2MPU09_WTSR_EN			BIT(6)
+#define S2MPU09_SMPL_EN			BIT(7)
+
+/* SRAM of the APM firmware, where the ACPM queues live (exynos_acpm.c) */
+#define A51_APM_SRAM_BASE		0x02000000UL
+#define A51_APM_SRAM_SIZE		0x00100000UL
+
+/* First DRAM bank in a51_mem_map[] */
+#define A51_MM_BANK			2
 
 /* Framebuffer S-Boot leaves running (also in the device tree) */
 #define A51_FB_BASE			0xca000000UL
@@ -84,12 +121,19 @@ static ulong a51_entry_el __section(".data") = 1;
  * Peripheral block, one entry per DRAM bank, and a terminator. The banks
  * are filled in from the device tree in board_early_init_f().
  */
-static struct mm_region a51_mem_map[CONFIG_NR_DRAM_BANKS + 2] = {
+static struct mm_region a51_mem_map[CONFIG_NR_DRAM_BANKS + A51_MM_BANK + 1] = {
 	{
 		/* Peripheral MMIO block (DECON-F is at 0x148b0000) */
 		.virt = 0x10000000UL,
 		.phys = 0x10000000UL,
 		.size = 0x10000000UL,
+		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
+			 PTE_BLOCK_NON_SHARE | PTE_BLOCK_PXN | PTE_BLOCK_UXN,
+	}, {
+		/* APM SRAM, for the ACPM queues (only used on demand) */
+		.virt = A51_APM_SRAM_BASE,
+		.phys = A51_APM_SRAM_BASE,
+		.size = A51_APM_SRAM_SIZE,
 		.attrs = PTE_BLOCK_MEMTYPE(MT_DEVICE_NGNRNE) |
 			 PTE_BLOCK_NON_SHARE | PTE_BLOCK_PXN | PTE_BLOCK_UXN,
 	},
@@ -120,7 +164,7 @@ static void a51_parse_dram_banks(const void *fdt_base)
 {
 	u64 mem_addr, mem_size = 0;
 	u32 na, ns, i;
-	int index = 1;
+	int index = A51_MM_BANK;
 	int offset;
 
 	if (fdt_check_header(fdt_base) < 0)
@@ -133,7 +177,7 @@ static void a51_parse_dram_banks(const void *fdt_base)
 		if (strncmp(fdt_get_name(fdt_base, offset, NULL), "memory", 6))
 			continue;
 
-		for (i = 0; index <= CONFIG_NR_DRAM_BANKS; i++) {
+		for (i = 0; index < A51_MM_BANK + CONFIG_NR_DRAM_BANKS; i++) {
 			mem_addr = fdtdec_get_addr_size_fixed(fdt_base, offset,
 							      "reg", i, na, ns,
 							      &mem_size, false);
@@ -158,8 +202,8 @@ static bool a51_addr_in_dram(ulong addr, ulong len)
 	unsigned int i;
 
 	for (i = 0; i < CONFIG_NR_DRAM_BANKS; i++) {
-		ulong start = mem_map[i + 1].phys;
-		ulong size = mem_map[i + 1].size;
+		ulong start = mem_map[A51_MM_BANK + i].phys;
+		ulong size = mem_map[A51_MM_BANK + i].size;
 
 		if (size && addr >= start && addr + len <= start + size)
 			return true;
@@ -224,9 +268,9 @@ int dram_init(void)
 
 	/* Run U-Boot from the largest bank (above 4 GiB, clear of carve-outs). */
 	for (i = 0; i < CONFIG_NR_DRAM_BANKS; i++) {
-		if (gd->ram_size < mem_map[i + 1].size) {
-			gd->ram_base = mem_map[i + 1].phys;
-			gd->ram_size = mem_map[i + 1].size;
+		if (gd->ram_size < mem_map[A51_MM_BANK + i].size) {
+			gd->ram_base = mem_map[A51_MM_BANK + i].phys;
+			gd->ram_size = mem_map[A51_MM_BANK + i].size;
 		}
 	}
 
@@ -238,8 +282,8 @@ int dram_init_banksize(void)
 	unsigned int i;
 
 	for (i = 0; i < CONFIG_NR_DRAM_BANKS; i++) {
-		gd->dram[i].start = mem_map[i + 1].phys;
-		gd->dram[i].size = mem_map[i + 1].size;
+		gd->dram[i].start = mem_map[A51_MM_BANK + i].phys;
+		gd->dram[i].size = mem_map[A51_MM_BANK + i].size;
 	}
 
 	return 0;
@@ -273,6 +317,47 @@ static ulong a51_gpa1_base(void)
 	return base + A51_GPA1_OFFSET;
 }
 
+/* Power key, straight from the pin (active low), so it works without DM */
+static bool a51_power_held(void)
+{
+	return !(readl(a51_gpa1_base() + A51_GPIO_DAT) & A51_GPA1_POWER_BIT);
+}
+
+/* Wait up to @ms for the power key to be let go; true once it is up */
+static bool a51_wait_power_release(ulong ms)
+{
+	ulong start;
+
+	if (!a51_power_held())
+		return true;
+
+	printf("  Release the Power key...\n");
+	a51_sync_video();
+	start = get_timer(0);
+	while (a51_power_held()) {
+		if (get_timer(start) > ms)
+			return false;
+		mdelay(10);
+	}
+	/* Let the contact settle */
+	mdelay(50);
+
+	return true;
+}
+
+static void a51_print_pmu(void)
+{
+	ulong pmu = A51_PMU_BASE;
+
+	printf("  PMU: RST_STAT 0x%08x INFORM2 0x%08x INFORM3 0x%08x\n",
+	       readl(pmu + A51_PMU_RST_STAT), readl(pmu + A51_PMU_INFORM2),
+	       readl(pmu + A51_PMU_INFORM3));
+	printf("       PS_HOLD 0x%08x DISABLE_WDT 0x%08x MASK_WDT 0x%08x\n",
+	       readl(pmu + A51_PMU_PS_HOLD_CONTROL),
+	       readl(pmu + A51_PMU_DISABLE_WDT),
+	       readl(pmu + A51_PMU_MASK_WDT_RESET));
+}
+
 int board_late_init(void)
 {
 	ulong prev_fdt = get_prev_bl_fdt_addr();
@@ -285,7 +370,7 @@ int board_late_init(void)
 
 	printf("\n");
 	printf("================================================\n");
-	printf("  U-Boot A51 M4.1 %s\n", PLAIN_VERSION);
+	printf("  U-Boot A51 M5 %s\n", PLAIN_VERSION);
 	printf("  Samsung Galaxy A51 (SM-A515F, Exynos 9611)\n");
 	printf("  built %s %s\n", U_BOOT_DATE, U_BOOT_TIME);
 	printf("================================================\n\n");
@@ -329,6 +414,8 @@ int board_late_init(void)
 	printf("  GPA1 from S-Boot: CON 0x%08x DAT 0x%02x PUD 0x%08x\n",
 	       readl(gpa1 + A51_GPIO_CON), readl(gpa1 + A51_GPIO_DAT) & 0xff,
 	       readl(gpa1 + A51_GPIO_PUD));
+	a51_print_pmu();
+	a51_wait_power_release(3000);
 	printf("\n");
 	a51_usb_print_boot_status();
 	printf("\n");
@@ -337,28 +424,132 @@ int board_late_init(void)
 	return 0;
 }
 
-static void __noreturn a51_pmu_reset(u32 reason)
+static int a51_pmic_get(struct udevice **devp)
+{
+	return uclass_get_device_by_driver(UCLASS_PMIC,
+					   DM_DRIVER_GET(s2mpu09_pmic), devp);
+}
+
+/*
+ * Ask the APM firmware to park itself before the SoC goes down, as the
+ * stock kernel does (exynos_acpm_reboot()), so it is not halfway through
+ * a PMIC transfer. Best effort: without it the reset still happens.
+ */
+static void a51_acpm_stop(void)
+{
+	struct udevice *acpm;
+	int ret;
+
+	ret = exynos_acpm_get(&acpm);
+	if (!ret)
+		ret = exynos_acpm_stop(acpm);
+	printf("  APM firmware stop: %s (%d)\n", ret ? "failed" : "ok", ret);
+}
+
+static void a51_set_magic(u32 magic)
+{
+	clrsetbits_le32(A51_PMU_BASE + A51_PMU_INFORM2,
+			0xffU << A51_REBOOT_MAGIC_SHIFT,
+			magic << A51_REBOOT_MAGIC_SHIFT);
+}
+
+/* Last resort: let the watchdog reset the SoC */
+static void a51_wdt_reset(void)
+{
+	struct udevice *wdt;
+
+	printf("  Trying the watchdog...\n");
+	a51_sync_video();
+	if (!uclass_first_device_err(UCLASS_WDT, &wdt))
+		wdt_expire_now(wdt, 0);
+	printf("  Watchdog reset failed too\n");
+	a51_sync_video();
+}
+
+static void __noreturn a51_pmu_reset(u32 reason, u32 magic)
 {
 	ulong pmu = A51_PMU_BASE;
-	u32 val;
 
-	val = readl(pmu + A51_PMU_INFORM2);
-	val &= ~(0xffU << A51_REBOOT_MAGIC_SHIFT);
-	val |= A51_REBOOT_MAGIC_NORMAL << A51_REBOOT_MAGIC_SHIFT;
-	writel(val, pmu + A51_PMU_INFORM2);
+	a51_set_magic(magic);
 	writel(reason, pmu + A51_PMU_INFORM3);
 	writel(0x1, pmu + A51_PMU_SWRESET);
+
+	mdelay(1000);
+	printf("  PMU software reset did not happen\n");
+	a51_wdt_reset();
 
 	for (;;)
 		;
 }
 
+static void __noreturn a51_reboot(u32 reason)
+{
+	a51_sync_video();
+	if (env_get_yesno("a51_acpm_stop") != 0)
+		a51_acpm_stop();
+	a51_sync_video();
+	mdelay(100);
+	a51_pmu_reset(reason, A51_REBOOT_MAGIC_NORMAL);
+}
+
+/*
+ * Power off the way sec_reboot.c does: mark INFORM2 for power off, keep
+ * the PMIC from turning the phone back on by itself (WTSR restarts it
+ * when PS_HOLD drops, SMPL after a brown-out; the stock RTC driver clears
+ * both on shutdown), stop the APM and drop PS_HOLD. If the phone is still
+ * running after a few tries, reboot with the power-off mark, so S-Boot
+ * shows its charging screen (that is also what the stock kernel does
+ * with a charger plugged in).
+ */
+static void __noreturn a51_poweroff(void)
+{
+	ulong pmu = A51_PMU_BASE;
+	struct udevice *pmic;
+	unsigned int i;
+	int ret;
+
+	a51_sync_video();
+	a51_set_magic(A51_REBOOT_MAGIC_POWEROFF);
+
+	/* PS_HOLD would be overridden while the key keeps the PMIC on */
+	if (!a51_wait_power_release(10000))
+		printf("  Power key still held, going on\n");
+
+	ret = a51_pmic_get(&pmic);
+	if (!ret)
+		ret = pmic_clrsetbits(pmic, S2MPU09_RTC_WTSR_SMPL,
+				      S2MPU09_WTSR_EN | S2MPU09_SMPL_EN, 0);
+	printf("  PMIC: auto restart (WTSR/SMPL) off: %s (%d)\n",
+	       ret ? "failed" : "ok", ret);
+
+	a51_acpm_stop();
+	a51_sync_video();
+	mdelay(100);
+
+	for (i = 0; i < 5; i++) {
+		clrbits_le32(pmu + A51_PMU_PS_HOLD_CONTROL, A51_PS_HOLD_DATA);
+		mdelay(1000);
+		printf("  Still on after dropping PS_HOLD (try %u)\n", i + 1);
+		a51_sync_video();
+	}
+
+	printf("  Rebooting to the charging screen instead\n");
+	a51_sync_video();
+	mdelay(300);
+	a51_pmu_reset(A51_RESET_REASON_UNKNOWN, A51_REBOOT_MAGIC_POWEROFF);
+}
+
 static int a51_sysreset_request(struct udevice *dev, enum sysreset_t type)
 {
-	if (type != SYSRESET_WARM && type != SYSRESET_COLD)
+	switch (type) {
+	case SYSRESET_WARM:
+	case SYSRESET_COLD:
+		a51_reboot(A51_RESET_REASON_UNKNOWN);
+	case SYSRESET_POWER_OFF:
+		a51_poweroff();
+	default:
 		return -EPROTONOSUPPORT;
-
-	a51_pmu_reset(A51_RESET_REASON_UNKNOWN);
+	}
 }
 
 static struct sysreset_ops a51_sysreset_ops = {
@@ -389,15 +580,68 @@ static int do_a51reboot(struct cmd_tbl *cmdtp, int flag, int argc,
 	}
 
 	printf("Rebooting%s...\n", argc == 2 ? " to download mode" : "");
-	a51_sync_video();
-	mdelay(300);
-	a51_pmu_reset(reason);
+	a51_reboot(reason);
 }
 
 U_BOOT_CMD(a51reboot, 2, 0, do_a51reboot,
 	   "reboot the phone through the PMU",
 	   "          - normal reboot\n"
 	   "a51reboot download - reboot to Samsung download mode (Odin)");
+
+static void a51_pmic_show(struct udevice *pmic, const char *name, uint reg)
+{
+	int val = pmic_reg_read(pmic, reg);
+
+	if (val < 0)
+		printf("  %-10s error %d\n", name, val);
+	else
+		printf("  %-10s 0x%02x\n", name, val);
+	a51_sync_video();
+}
+
+/* What the PMU and the PMIC say about power, for the screen and the log */
+static int do_a51power(struct cmd_tbl *cmdtp, int flag, int argc,
+		       char *const argv[])
+{
+	struct udevice *acpm = NULL, *pmic;
+	int ret;
+
+	printf("\n");
+	a51_print_pmu();
+	printf("  Power key %s\n", a51_power_held() ? "DOWN" : "up");
+	a51_sync_video();
+
+	ret = exynos_acpm_get(&acpm);
+	if (acpm)
+		exynos_acpm_print_info(acpm);
+	if (ret) {
+		printf("  APM firmware not reachable (%d), no PMIC\n\n", ret);
+		a51_sync_video();
+		return CMD_RET_FAILURE;
+	}
+
+	ret = a51_pmic_get(&pmic);
+	if (ret) {
+		printf("  PMIC not found (%d)\n\n", ret);
+		a51_sync_video();
+		return CMD_RET_FAILURE;
+	}
+
+	printf("  S2MPU09:\n");
+	a51_pmic_show(pmic, "PMICID", S2MPU09_PMICID);
+	a51_pmic_show(pmic, "STATUS1", S2MPU09_PM_STATUS1);
+	a51_pmic_show(pmic, "PWRONSRC", S2MPU09_PM_PWRONSRC);
+	a51_pmic_show(pmic, "OFFSRC", S2MPU09_PM_OFFSRC);
+	a51_pmic_show(pmic, "WTSR_SMPL", S2MPU09_RTC_WTSR_SMPL);
+	printf("\n");
+	a51_sync_video();
+
+	return CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(a51power, 1, 0, do_a51power,
+	   "show PMU, APM firmware and PMIC power state",
+	   "");
 
 static const char *a51_button_state(struct udevice *dev)
 {
@@ -422,7 +666,7 @@ static const char *a51_button_state(struct udevice *dev)
 static int do_a51keys(struct cmd_tbl *cmdtp, int flag, int argc,
 		      char *const argv[])
 {
-	struct udevice *up = NULL, *down = NULL;
+	struct udevice *up = NULL, *down = NULL, *power = NULL;
 	ulong secs = 10, start, now;
 	u32 con, dat, last_dat = ~0U;
 	unsigned int presses = 0;
@@ -436,8 +680,10 @@ static int do_a51keys(struct cmd_tbl *cmdtp, int flag, int argc,
 		printf("  Volume Up button: not found\n");
 	if (button_get_by_label("Volume Down", &down))
 		printf("  Volume Down button: not found\n");
+	if (button_get_by_label("Power", &power))
+		printf("  Power button: not found\n");
 
-	printf("\n  KEY TEST: press the volume keys (%lu s)\n", secs);
+	printf("\n  KEY TEST: press the keys (%lu s)\n", secs);
 	printf("  GPA1 bit 5 = Vol Up, bit 6 = Vol Down, bit 7 = Power\n");
 	printf("  (bit 0 = pressed, active low)\n\n");
 
@@ -450,9 +696,9 @@ static int do_a51keys(struct cmd_tbl *cmdtp, int flag, int argc,
 		if (dat != last_dat || now - last_print >= 250) {
 			if (last_dat != ~0U && dat != last_dat)
 				presses++;
-			printf("\r  DAT 0x%02x CON 0x%08x  Up %s  Down %s  %2lus ",
+			printf("\r  DAT %02x CON %08x Up %s Dn %s Pw %s %2lus ",
 			       dat, con, a51_button_state(up),
-			       a51_button_state(down),
+			       a51_button_state(down), a51_button_state(power),
 			       (secs * 1000 - min(now, secs * 1000)) / 1000);
 			a51_sync_video();
 			last_dat = dat;
@@ -468,5 +714,5 @@ static int do_a51keys(struct cmd_tbl *cmdtp, int flag, int argc,
 }
 
 U_BOOT_CMD(a51keys, 2, 0, do_a51keys,
-	   "show the raw volume key pins on screen",
+	   "show the raw key pins on screen",
 	   "[seconds] - live GPA1 register and button state, default 10 s");
