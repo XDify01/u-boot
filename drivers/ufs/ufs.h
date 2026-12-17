@@ -399,6 +399,16 @@ enum device_desc_param {
 	DEVICE_DESC_PARAM_PRDCT_REV		= 0x2A,
 };
 
+/* Unit descriptor parameters offsets in bytes */
+enum unit_desc_param {
+	UNIT_DESC_PARAM_LU_ENABLE		= 0x3,
+};
+
+/* Geometry descriptor parameters offsets in bytes */
+enum geometry_desc_param {
+	GEOMETRY_DESC_PARAM_MAX_NUM_LUN		= 0xC,
+};
+
 struct ufs_hba;
 
 enum {

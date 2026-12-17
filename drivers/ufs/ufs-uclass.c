@@ -1825,7 +1825,13 @@ static int __ufs_scsi_exec(struct ufs_hba *hba, struct scsi_cmd *pccb)
 		}
 		break;
 	default:
-		dev_err(hba->dev, "OCS error from controller = %x\n", ocs);
+		/* INQUIRY is how the scan probes units that may be absent */
+		if (pccb->cmd[0] == SCSI_INQUIRY)
+			dev_dbg(hba->dev, "INQUIRY LUN %d: OCS %x\n",
+				pccb->lun, ocs);
+		else
+			dev_err(hba->dev, "OCS error from controller = %x\n",
+				ocs);
 		return -EINVAL;
 	}
 
@@ -2312,6 +2318,40 @@ static int ufs_start(struct ufs_hba *hba)
 	return 0;
 }
 
+/*
+ * Scan only up to the highest logical unit the device has enabled. Some
+ * hosts (Exynos) answer a command to an absent unit with a fatal OCS
+ * error instead of a SCSI check condition, which the full 0..127 LUN scan
+ * would hit once per absent unit.
+ */
+static void ufshcd_limit_luns(struct ufs_hba *hba, struct scsi_plat *plat)
+{
+	u8 desc[QUERY_DESC_GEOMETRY_DEF_SIZE] = { };
+	u8 unit[QUERY_DESC_UNIT_DEF_SIZE];
+	int max_units, lun, last = -1;
+
+	if (ufshcd_read_desc_param(hba, QUERY_DESC_IDN_GEOMETRY, 0, 0, desc,
+				   sizeof(desc)))
+		return;
+
+	/* bMaxNumberLU: 0 = 8 units, 1 = 32 units */
+	max_units = desc[GEOMETRY_DESC_PARAM_MAX_NUM_LUN] ? 32 : 8;
+
+	for (lun = 0; lun < max_units; lun++) {
+		memset(unit, 0, sizeof(unit));
+		if (ufshcd_read_desc_param(hba, QUERY_DESC_IDN_UNIT, lun, 0,
+					   unit, sizeof(unit)))
+			return;	/* keep the full scan */
+		if (unit[UNIT_DESC_PARAM_LU_ENABLE])
+			last = lun;
+	}
+
+	if (last >= 0 && last + 1 < plat->max_lun) {
+		dev_dbg(hba->dev, "scanning LUNs 0..%d\n", last);
+		plat->max_lun = last + 1;
+	}
+}
+
 int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 {
 	struct ufs_hba *hba = dev_get_uclass_priv(ufs_dev);
@@ -2409,6 +2449,8 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 	err = ufs_start(hba);
 	if (err)
 		return err;
+
+	ufshcd_limit_luns(hba, scsi_plat);
 
 	return 0;
 }
