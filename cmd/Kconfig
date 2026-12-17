@@ -531,6 +531,15 @@ config CMD_BOOTMENU
 	help
 	  Add an ANSI terminal boot menu command.
 
+config CMD_BOOTMENU_WRAP
+	bool "bootmenu: wrap around at the ends of the menu"
+	depends on CMD_BOOTMENU
+	help
+	  Moving down from the last entry selects the first one, and moving
+	  up from the first entry selects the last one. Useful on devices
+	  with only two buttons, where one moves the selection and the
+	  other picks the entry.
+
 config CMD_ADTIMG
 	bool "adtimg"
 	help

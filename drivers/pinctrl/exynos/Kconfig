@@ -24,3 +24,11 @@ config PINCTRL_EXYNOS850
 	help
 	  Support pin multiplexing and pin configuration control on
 	  Samsung's Exynos850 SoC.
+
+config PINCTRL_EXYNOS9610
+	bool "Samsung Exynos9610 pinctrl driver"
+	depends on ARCH_EXYNOS && PINCTRL_FULL
+	select PINCTRL_EXYNOS
+	help
+	  Support pin multiplexing and pin configuration control on
+	  Samsung's Exynos9610 and Exynos9611 SoCs.

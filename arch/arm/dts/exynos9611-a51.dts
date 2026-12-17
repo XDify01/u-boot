@@ -4,7 +4,8 @@
  *
  * Milestone 1: just enough for U-Boot to run as the S-Boot payload and
  * print to the panel through the framebuffer that S-Boot leaves running.
- * Clocks, pinctrl, UFS and USB come in later milestones.
+ * Milestone 2: the ALIVE pin controller and the volume keys, which drive
+ * the boot menu. Clocks, UFS and USB come in later milestones.
  *
  * The memory banks are the ones the stock S-Boot hands to the kernel on
  * a 6 GB A515F (bootloader rev 8), as recorded in the mainline A51 tree
@@ -14,11 +15,18 @@
 
 /dts-v1/;
 
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+
 / {
 	model = "Samsung Galaxy A51 (SM-A515F)";
 	compatible = "samsung,a51", "samsung,exynos9610";
 	#address-cells = <2>;
 	#size-cells = <1>;
+
+	aliases {
+		pinctrl0 = &pinctrl_alive;
+	};
 
 	chosen {
 		#address-cells = <2>;
@@ -67,5 +75,88 @@
 	timer {
 		compatible = "arm,armv8-timer";
 		clock-frequency = <26000000>;
+	};
+
+	/*
+	 * Volume keys (vendor exynos9611-a51_eur_open_*.dts, gpio_keys):
+	 * Volume Down on gpa1-6, Volume Up on gpa1-5, both active low with
+	 * the pull-ups on the board (the vendor pin config sets no pull).
+	 *
+	 * The codes are what the boot menu needs, not the keys' own codes:
+	 * Volume Down moves the selection (Down) and Volume Up picks the
+	 * entry (Enter). The power key (gpa1-7) is left out on purpose.
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&key_voldown &key_volup>;
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_DOWN>;
+			gpios = <&gpa1 6 GPIO_ACTIVE_LOW>;
+		};
+
+		key-volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_ENTER>;
+			gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+		};
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x0 0x0 0x20000000>;
+
+		/*
+		 * ALIVE pin controller (vendor exynos9610.dts pinctrl@11850000).
+		 * U-Boot's Exynos GPIO driver places the banks 0x20 apart in
+		 * the order they appear here, so etc0 (0x000) must stay first
+		 * for gpa1 to land at 0x040.
+		 */
+		pinctrl_alive: pinctrl@11850000 {
+			compatible = "samsung,exynos9610-pinctrl";
+			reg = <0x11850000 0x1000>;
+
+			etc0: etc0-gpio-bank {
+				gpio-controller;
+				#gpio-cells = <2>;
+			};
+
+			gpa0: gpa0-gpio-bank {
+				gpio-controller;
+				#gpio-cells = <2>;
+			};
+
+			gpa1: gpa1-gpio-bank {
+				gpio-controller;
+				#gpio-cells = <2>;
+			};
+
+			gpa2: gpa2-gpio-bank {
+				gpio-controller;
+				#gpio-cells = <2>;
+			};
+
+			gpq0: gpq0-gpio-bank {
+				gpio-controller;
+				#gpio-cells = <2>;
+			};
+
+			/* Input (function 0), no pull, as the vendor keys */
+			key_voldown: key-voldown-pins {
+				samsung,pins = "gpa1-6";
+				samsung,pin-function = <0>;
+				samsung,pin-pud = <0>;
+			};
+
+			key_volup: key-volup-pins {
+				samsung,pins = "gpa1-5";
+				samsung,pin-function = <0>;
+				samsung,pin-pud = <0>;
+			};
+		};
 	};
 };
