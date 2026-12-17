@@ -195,5 +195,30 @@
 			reg-names = "phy", "pmu", "cmu_usb", "cmu_top";
 			#phy-cells = <1>;
 		};
+
+		/*
+		 * Embedded UFS (vendor exynos9610.dts ufs@0x13520000). The
+		 * standard UFSHCI registers come first; the rest are the
+		 * Exynos vendor HCI, UniPro, UFSP (FMP), M-PHY PMA and the
+		 * system blocks the driver checks (PMU PHY isolation, FSYS
+		 * coherency, UFS clocks, refclk/reset pins, VCC enable pin).
+		 */
+		ufs: ufs@13520000 {
+			compatible = "samsung,exynos9610-ufs";
+			reg = <0x13520000 0x200>,
+			      <0x13521100 0x200>,
+			      <0x13510000 0x8000>,
+			      <0x13530000 0x100>,
+			      <0x13524000 0x800>,
+			      <0x11860000 0x1000>,
+			      <0x13410000 0x2000>,
+			      <0x12100000 0x4000>,
+			      <0x13400000 0x4000>,
+			      <0x13490000 0x1000>,
+			      <0x139b0000 0x1000>;
+			reg-names = "hci", "vs_hci", "unipro", "ufsp", "phy",
+				    "pmu", "sysreg", "cmu_top", "cmu_fsys",
+				    "pinctrl_fsys", "pinctrl_top";
+		};
 	};
 };

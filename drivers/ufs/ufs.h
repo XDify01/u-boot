@@ -531,6 +531,16 @@ struct ufs_hba_ops {
 				   enum ufs_notify_change_status);
 	int (*phy_initialization)(struct ufs_hba *hba);
 	int (*device_reset)(struct ufs_hba *hba);
+	/*
+	 * Called before (PRE_CHANGE) and after (POST_CHANGE) the UniPro
+	 * power mode change to @pwr_mode, for M-PHY calibration that has to
+	 * bracket PA_PWRMODE.
+	 */
+	int (*pwr_change_notify)(struct ufs_hba *hba,
+				 enum ufs_notify_change_status status,
+				 struct ufs_pa_layer_attr *pwr_mode);
+	/* Called before a transfer request is rung (scsi: SCSI command) */
+	void (*setup_xfer_req)(struct ufs_hba *hba, int tag, bool scsi);
 };
 
 enum ufshcd_quirks {
@@ -694,6 +704,14 @@ enum ufshcd_quirks {
 	 * single doorbell mode.
 	 */
 	UFSHCD_QUIRK_BROKEN_LSDBS_CAP			= 1 << 25,
+
+	/*
+	 * This quirk needs to be enabled if the host controller can only DMA
+	 * to and from 4 KiB aligned buffers, with every PRDT entry covering
+	 * at most 4 KiB. Misaligned buffers are bounced through an aligned
+	 * buffer owned by the driver.
+	 */
+	UFSHCD_QUIRK_4KB_DMA_ALIGNMENT			= 1 << 26,
 };
 
 struct ufs_hba {
@@ -715,6 +733,18 @@ struct ufs_hba {
 	struct utp_upiu_req *ucd_req_ptr;
 	struct utp_upiu_rsp *ucd_rsp_ptr;
 	struct ufshcd_sg_entry *ucd_prdt_ptr;
+
+	/*
+	 * Size in bytes of one PRDT entry. Glue drivers whose controller
+	 * uses a larger (vendor extended) entry set this in their init op;
+	 * 0 means sizeof(struct ufshcd_sg_entry).
+	 */
+	unsigned int sg_entry_size;
+	/* Bounce buffer for UFSHCD_QUIRK_4KB_DMA_ALIGNMENT */
+	void *bounce_buf;
+	size_t bounce_size;
+	/* Largest transfer one request can carry */
+	size_t max_xfer_bytes;
 
 	/* Power Mode information */
 	enum ufs_dev_pwr_mode curr_dev_pwr_mode;
@@ -765,6 +795,23 @@ static inline int ufshcd_ops_phy_initialization(struct ufs_hba *hba)
 		return hba->ops->phy_initialization(hba);
 
 	return 0;
+}
+
+static inline int ufshcd_ops_pwr_change_notify(struct ufs_hba *hba,
+					       enum ufs_notify_change_status status,
+					       struct ufs_pa_layer_attr *pwr_mode)
+{
+	if (hba->ops && hba->ops->pwr_change_notify)
+		return hba->ops->pwr_change_notify(hba, status, pwr_mode);
+
+	return 0;
+}
+
+static inline void ufshcd_ops_setup_xfer_req(struct ufs_hba *hba, int tag,
+					     bool scsi)
+{
+	if (hba->ops && hba->ops->setup_xfer_req)
+		hba->ops->setup_xfer_req(hba, tag, scsi);
 }
 
 static inline int ufshcd_vops_device_reset(struct ufs_hba *hba)

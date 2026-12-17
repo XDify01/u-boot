@@ -374,20 +374,34 @@ static void __noreturn a51_chain_jump(ulong entry)
 		;
 }
 
-static int a51_usb_fastboot(void)
+static int a51_usb_fastboot(bool ufs)
 {
 	bool had_console = a51_usbacm_active();
 	ulong entry;
 	int ret;
+
+	/* UFS first, while the USB console (if on) still shows progress */
+	if (ufs && a51_ufs_start()) {
+		printf("  UFS is not available: fastboot stays RAM only\n");
+		ufs = false;
+	}
 
 	if (had_console) {
 		printf("Leaving the USB console for fastboot...\n");
 		a51_usb_console_off();
 	}
 
-	printf("\n  FASTBOOT (RAM only, nothing is written to flash)\n");
-	printf("  On the PC:  fastboot devices\n");
-	printf("              fastboot boot u-boot.bin\n");
+	if (ufs) {
+		printf("\n  FASTBOOT (RAM + flash to UFS, no write protection)\n");
+		printf("  On the PC:  fastboot devices\n");
+		printf("              fastboot getvar partition-size:<name>\n");
+		printf("              fastboot flash <name> <file>\n");
+		printf("              fastboot boot u-boot.bin\n");
+	} else {
+		printf("\n  FASTBOOT (RAM only, nothing is written to flash)\n");
+		printf("  On the PC:  fastboot devices\n");
+		printf("              fastboot boot u-boot.bin\n");
+	}
 	printf("  Press a volume key to leave fastboot.\n\n");
 	a51_sync_video();
 	a51_flush_keys();
@@ -416,6 +430,45 @@ static int a51_usb_fastboot(void)
 	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
 }
 
+static int a51_usb_ums(void)
+{
+	bool had_console = a51_usbacm_active();
+	char lus[64], cmd[96];
+	int ret;
+
+	/* Start UFS while the USB console (if on) still shows progress */
+	ret = a51_ufs_lu_list(lus, sizeof(lus));
+	if (ret) {
+		printf("  UFS is not available (%d)\n", ret);
+		a51_sync_video();
+		return CMD_RET_FAILURE;
+	}
+
+	if (had_console) {
+		printf("Leaving the USB console for USB mass storage...\n");
+		a51_usb_console_off();
+	}
+
+	printf("\n  USB MASS STORAGE: every UFS logical unit (%s)\n", lus);
+	printf("  is now a disk on the PC, writable, with no protection.\n");
+	printf("  Linux: lsblk shows them; eject them before you leave.\n");
+	printf("  Press a volume key to leave.\n\n");
+	a51_sync_video();
+	a51_flush_keys();
+
+	snprintf(cmd, sizeof(cmd), "ums 0 scsi %s", lus);
+	ret = run_command(cmd, 0);
+
+	printf("  Left USB mass storage\n");
+	a51_flush_keys();
+	a51_sync_video();
+
+	if (had_console)
+		a51_usb_console_on(15, false);
+
+	return ret ? CMD_RET_FAILURE : CMD_RET_SUCCESS;
+}
+
 static int do_a51usb(struct cmd_tbl *cmdtp, int flag, int argc,
 		     char *const argv[])
 {
@@ -435,7 +488,10 @@ static int do_a51usb(struct cmd_tbl *cmdtp, int flag, int argc,
 	}
 
 	if (!strcmp(argv[1], "fastboot"))
-		return a51_usb_fastboot();
+		return a51_usb_fastboot(argc > 2 && !strcmp(argv[2], "ufs"));
+
+	if (!strcmp(argv[1], "ums"))
+		return a51_usb_ums();
 
 	if (!strcmp(argv[1], "status")) {
 		a51_usb_print_clocks();
@@ -459,6 +515,8 @@ U_BOOT_CMD(a51usb, 3, 0, do_a51usb,
 	   "a51usb boot [secs]    - the same, but not if a volume key is held\n"
 	   "a51usb off            - back to the screen-only console\n"
 	   "a51usb fastboot       - fastboot over USB, RAM only\n"
+	   "a51usb fastboot ufs   - fastboot with flash/erase to UFS partitions\n"
+	   "a51usb ums            - every UFS logical unit as a USB disk\n"
 	   "a51usb status         - USB clock, PHY and controller registers");
 
 static int do_a51chain(struct cmd_tbl *cmdtp, int flag, int argc,

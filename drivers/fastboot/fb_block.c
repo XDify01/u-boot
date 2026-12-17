@@ -27,6 +27,10 @@
  * FASTBOOT_MAX_BLOCKS_WRITE - maximum blocks to write per dwrite call
  */
 #define FASTBOOT_MAX_BLOCKS_WRITE 65536
+/**
+ * FASTBOOT_BLOCK_SEARCH_MAX - block devices looked at for a partition name
+ */
+#define FASTBOOT_BLOCK_SEARCH_MAX 16
 
 __weak lbaint_t fb_mmc_get_boot_offset(void)
 {
@@ -147,14 +151,39 @@ int fastboot_block_get_part_info(const char *part_name,
 	}
 
 	*dev_desc = blk_get_dev(interface, device);
-	if (!dev_desc) {
+	if (!*dev_desc) {
 		fastboot_fail("no such device", response);
 		return -ENODEV;
 	}
 
 	ret = part_get_info_by_name(*dev_desc, part_name, part_info);
-	if (ret < 0)
-		fastboot_fail("failed to get partition info", response);
+	if (ret >= 0)
+		return ret;
+
+	/*
+	 * Storage split into several block devices (UFS logical units,
+	 * for one) can keep a partition on any of them: look on the others
+	 * before giving up.
+	 */
+	if (IS_ENABLED(CONFIG_FASTBOOT_FLASH_BLOCK_SEARCH_ALL)) {
+		struct blk_desc *desc;
+		int i;
+
+		for (i = 0; i < FASTBOOT_BLOCK_SEARCH_MAX; i++) {
+			if (i == device)
+				continue;
+			desc = blk_get_dev(interface, i);
+			if (!desc)
+				continue;
+			ret = part_get_info_by_name(desc, part_name, part_info);
+			if (ret >= 0) {
+				*dev_desc = desc;
+				return ret;
+			}
+		}
+	}
+
+	fastboot_fail("failed to get partition info", response);
 
 	return ret;
 }

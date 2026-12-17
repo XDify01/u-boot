@@ -259,6 +259,15 @@ config FASTBOOT_FLASH_BLOCK_DEVICE_ID
 	  Device identifiers are numbered starting from 0 and the most
 	  common case is to use the first controller on the system.
 
+config FASTBOOT_FLASH_BLOCK_SEARCH_ALL
+	bool "Look for partitions on every device of the block interface"
+	depends on FASTBOOT_FLASH_BLOCK
+	help
+	  When a partition name isn't on FASTBOOT_FLASH_BLOCK_DEVICE_ID, look
+	  for it on the other devices of the same interface too. Useful for
+	  UFS, where each logical unit is its own SCSI device with its own
+	  partition table.
+
 config FASTBOOT_GPT_NAME
 	string "Target name for updating GPT"
 	depends on FASTBOOT_FLASH_MMC && EFI_PARTITION

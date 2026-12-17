@@ -26,6 +26,7 @@
 #include <asm/dma-mapping.h>
 #include <linux/bitops.h>
 #include <linux/delay.h>
+#include <linux/sizes.h>
 #include <linux/dma-mapping.h>
 
 #include "ufs.h"
@@ -464,7 +465,8 @@ static int ufshcd_make_hba_operational(struct ufs_hba *hba)
 	ufshcd_enable_intr(hba, UFSHCD_ENABLE_INTRS);
 
 	/* Disable interrupt aggregation */
-	ufshcd_disable_intr_aggr(hba);
+	if (!(hba->quirks & UFSHCD_QUIRK_BROKEN_INTR_AGGR))
+		ufshcd_disable_intr_aggr(hba);
 
 	/* Configure UTRL and UTMRL base address registers */
 	ufshcd_writel(hba, lower_32_bits(dev_phys_to_bus(hba->dev, (phys_addr_t)(uintptr_t)(hba->utrdl))),
@@ -671,9 +673,19 @@ static void ufshcd_host_memory_configure(struct ufs_hba *hba)
 	response_offset = offsetof(struct utp_transfer_cmd_desc, response_upiu);
 	prdt_offset = offsetof(struct utp_transfer_cmd_desc, prd_table);
 
-	utrdlp->response_upiu_offset = cpu_to_le16(response_offset >> 2);
-	utrdlp->prd_table_offset = cpu_to_le16(prdt_offset >> 2);
-	utrdlp->response_upiu_length = cpu_to_le16(ALIGNED_UPIU_SIZE >> 2);
+	if (hba->quirks & UFSHCD_QUIRK_PRDT_BYTE_GRAN) {
+		/* Offsets and lengths are counted in bytes */
+		utrdlp->response_upiu_offset = cpu_to_le16(response_offset);
+		utrdlp->prd_table_offset = cpu_to_le16(prdt_offset);
+		utrdlp->response_upiu_length = cpu_to_le16(ALIGNED_UPIU_SIZE);
+	} else {
+		/* Offsets and lengths are counted in double words */
+		utrdlp->response_upiu_offset =
+			cpu_to_le16(response_offset >> 2);
+		utrdlp->prd_table_offset = cpu_to_le16(prdt_offset >> 2);
+		utrdlp->response_upiu_length =
+			cpu_to_le16(ALIGNED_UPIU_SIZE >> 2);
+	}
 
 	hba->ucd_req_ptr = (struct utp_upiu_req *)hba->ucdl;
 	hba->ucd_rsp_ptr =
@@ -682,11 +694,35 @@ static void ufshcd_host_memory_configure(struct ufs_hba *hba)
 		(struct ufshcd_sg_entry *)&hba->ucdl->prd_table;
 }
 
+static inline unsigned int ufshcd_sg_entry_size(struct ufs_hba *hba)
+{
+	return hba->sg_entry_size ? hba->sg_entry_size :
+				    sizeof(struct ufshcd_sg_entry);
+}
+
+static inline struct ufshcd_sg_entry *ufshcd_prdt_entry(struct ufs_hba *hba,
+							int i)
+{
+	return (void *)hba->ucd_prdt_ptr + i * ufshcd_sg_entry_size(hba);
+}
+
+/* Largest data length one PRDT entry may describe */
+static inline ulong ufshcd_prdt_entry_max(struct ufs_hba *hba)
+{
+	if (hba->quirks & UFSHCD_QUIRK_4KB_DMA_ALIGNMENT)
+		return SZ_4K;
+
+	return MAX_PRDT_ENTRY;
+}
+
 /**
  * ufshcd_memory_alloc - allocate memory for host memory space data structures
  */
 static int ufshcd_memory_alloc(struct ufs_hba *hba)
 {
+	size_t ucd_size = offsetof(struct utp_transfer_cmd_desc, prd_table) +
+			  MAX_BUFF * ufshcd_sg_entry_size(hba);
+
 	/* Allocate one Transfer Request Descriptor
 	 * Should be aligned to 1k boundary.
 	 */
@@ -701,12 +737,23 @@ static int ufshcd_memory_alloc(struct ufs_hba *hba)
 	/* Allocate one Command Descriptor
 	 * Should be aligned to 1k boundary.
 	 */
-	hba->ucdl = memalign(1024,
-			     ALIGN(sizeof(struct utp_transfer_cmd_desc),
-				   ARCH_DMA_MINALIGN));
+	hba->ucdl = memalign(1024, ALIGN(ucd_size, ARCH_DMA_MINALIGN));
 	if (!hba->ucdl) {
 		dev_err(hba->dev, "Command descriptor memory allocation failed\n");
 		return -ENOMEM;
+	}
+	memset(hba->ucdl, 0, ucd_size);
+
+	hba->max_xfer_bytes = min_t(size_t, UFS_MAX_BYTES,
+				    MAX_BUFF * ufshcd_prdt_entry_max(hba));
+
+	if (hba->quirks & UFSHCD_QUIRK_4KB_DMA_ALIGNMENT) {
+		hba->bounce_size = hba->max_xfer_bytes;
+		hba->bounce_buf = memalign(SZ_4K, hba->bounce_size);
+		if (!hba->bounce_buf) {
+			dev_err(hba->dev, "Bounce buffer allocation failed\n");
+			return -ENOMEM;
+		}
 	}
 
 	return 0;
@@ -1034,6 +1081,7 @@ static int ufshcd_exec_dev_cmd(struct ufs_hba *hba, enum dev_cmd_type cmd_type,
 	if (err)
 		return err;
 
+	ufshcd_ops_setup_xfer_req(hba, TASK_TAG, false);
 	err = ufshcd_send_command(hba, TASK_TAG);
 	if (err)
 		return err;
@@ -1620,6 +1668,8 @@ static inline void prepare_prdt_desc(struct ufs_hba *hba,
 {
 	dma_addr_t da = dev_phys_to_bus(hba->dev, (phys_addr_t)(uintptr_t)buf);
 
+	/* Clear vendor extensions (e.g. inline crypto fields) too */
+	memset(entry, 0, ufshcd_sg_entry_size(hba));
 	entry->size = cpu_to_le32(len) | GENMASK(1, 0);
 	entry->base_addr = cpu_to_le32(lower_32_bits(da));
 	entry->upper_addr = cpu_to_le32(upper_32_bits(da));
@@ -1630,6 +1680,7 @@ static void prepare_prdt_table(struct ufs_hba *hba, struct scsi_cmd *pccb)
 	struct utp_transfer_req_desc *req_desc = hba->utrdl;
 	struct ufshcd_sg_entry *prd_table = hba->ucd_prdt_ptr;
 	ulong datalen = pccb->datalen;
+	ulong entry_max;
 	int table_length;
 	u8 *buf;
 	int i;
@@ -1640,20 +1691,24 @@ static void prepare_prdt_table(struct ufs_hba *hba, struct scsi_cmd *pccb)
 		return;
 	}
 
-	table_length = DIV_ROUND_UP(pccb->datalen, MAX_PRDT_ENTRY);
+	entry_max = ufshcd_prdt_entry_max(hba);
+	table_length = DIV_ROUND_UP(pccb->datalen, entry_max);
 	buf = pccb->pdata;
-	i = table_length;
-	while (--i) {
-		prepare_prdt_desc(hba, &prd_table[table_length - i - 1], buf,
-				  MAX_PRDT_ENTRY - 1);
-		buf += MAX_PRDT_ENTRY;
-		datalen -= MAX_PRDT_ENTRY;
+	for (i = 0; i < table_length; i++) {
+		ulong len = min_t(ulong, datalen, entry_max);
+
+		prepare_prdt_desc(hba, ufshcd_prdt_entry(hba, i), buf, len - 1);
+		buf += len;
+		datalen -= len;
 	}
 
-	prepare_prdt_desc(hba, &prd_table[table_length - i - 1], buf, datalen - 1);
-
-	req_desc->prd_table_length = table_length;
-	ufshcd_cache_flush(prd_table, sizeof(*prd_table) * table_length);
+	if (hba->quirks & UFSHCD_QUIRK_PRDT_BYTE_GRAN)
+		req_desc->prd_table_length =
+			cpu_to_le16(table_length * ufshcd_sg_entry_size(hba));
+	else
+		req_desc->prd_table_length = cpu_to_le16(table_length);
+	ufshcd_cache_flush(prd_table,
+			   ufshcd_sg_entry_size(hba) * table_length);
 	ufshcd_cache_flush(req_desc, sizeof(*req_desc));
 }
 
@@ -1673,12 +1728,55 @@ static void ufs_scsi_copy_sense(struct ufs_hba *hba, struct scsi_cmd *pccb)
 	pccb->sensedatalen = len;
 }
 
+/*
+ * Controllers with UFSHCD_QUIRK_4KB_DMA_ALIGNMENT need 4 KiB aligned data
+ * buffers. Callers like the SCSI scan hand in small, merely cache aligned
+ * buffers, so move such transfers through the driver's bounce buffer.
+ */
+static bool ufs_scsi_need_bounce(struct ufs_hba *hba, struct scsi_cmd *pccb)
+{
+	if (!(hba->quirks & UFSHCD_QUIRK_4KB_DMA_ALIGNMENT) || !pccb->datalen)
+		return false;
+
+	return !IS_ALIGNED((uintptr_t)pccb->pdata, SZ_4K);
+}
+
+static int __ufs_scsi_exec(struct ufs_hba *hba, struct scsi_cmd *pccb);
+
 static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 {
 	struct ufs_hba *hba = dev_get_uclass_priv(scsi_dev->parent);
+	unsigned char *user_buf = pccb->pdata;
+	int ret;
+
+	if (!ufs_scsi_need_bounce(hba, pccb))
+		return __ufs_scsi_exec(hba, pccb);
+
+	if (pccb->datalen > hba->bounce_size) {
+		dev_err(hba->dev, "unaligned transfer of %lu bytes too big\n",
+			pccb->datalen);
+		return -EINVAL;
+	}
+
+	if (pccb->dma_dir == DMA_TO_DEVICE)
+		memcpy(hba->bounce_buf, user_buf, pccb->datalen);
+	pccb->pdata = hba->bounce_buf;
+
+	ret = __ufs_scsi_exec(hba, pccb);
+
+	pccb->pdata = user_buf;
+	if (pccb->dma_dir == DMA_FROM_DEVICE)
+		memcpy(user_buf, hba->bounce_buf, pccb->datalen);
+
+	return ret;
+}
+
+static int __ufs_scsi_exec(struct ufs_hba *hba, struct scsi_cmd *pccb)
+{
 	u32 upiu_flags;
 	int ocs, result = 0;
 	u8 scsi_status;
+	int err;
 
 	pccb->status = 0;
 	pccb->sensedatalen = 0;
@@ -1689,9 +1787,13 @@ static int ufs_scsi_exec(struct udevice *scsi_dev, struct scsi_cmd *pccb)
 
 	ufshcd_cache_flush(pccb->pdata, pccb->datalen);
 
-	ufshcd_send_command(hba, TASK_TAG);
+	ufshcd_ops_setup_xfer_req(hba, TASK_TAG, true);
+	err = ufshcd_send_command(hba, TASK_TAG);
 
 	ufshcd_cache_invalidate(pccb->pdata, pccb->datalen);
+
+	if (err)
+		return err;
 
 	ocs = ufshcd_get_tr_ocs(hba);
 	switch (ocs) {
@@ -2031,6 +2133,13 @@ static int ufshcd_change_power_mode(struct ufs_hba *hba,
 		return 0;
 	}
 
+	ret = ufshcd_ops_pwr_change_notify(hba, PRE_CHANGE, pwr_mode);
+	if (ret) {
+		dev_err(hba->dev, "%s: PRE_CHANGE notify failed %d\n",
+			__func__, ret);
+		return ret;
+	}
+
 	/*
 	 * Configure attributes for power mode change with below.
 	 * - PA_RXGEAR, PA_ACTIVERXDATALANES, PA_RXTERMINATION,
@@ -2072,6 +2181,11 @@ static int ufshcd_change_power_mode(struct ufs_hba *hba,
 
 	/* Copy new Power Mode to power info */
 	memcpy(&hba->pwr_info, pwr_mode, sizeof(struct ufs_pa_layer_attr));
+
+	ret = ufshcd_ops_pwr_change_notify(hba, POST_CHANGE, pwr_mode);
+	if (ret)
+		dev_err(hba->dev, "%s: POST_CHANGE notify failed %d\n",
+			__func__, ret);
 
 	return ret;
 }
@@ -2264,6 +2378,9 @@ int ufshcd_probe(struct udevice *ufs_dev, struct ufs_hba_ops *hba_ops)
 
 	/* Configure Local data structures */
 	ufshcd_host_memory_configure(hba);
+
+	if (hba->max_xfer_bytes < scsi_plat->max_bytes_per_req)
+		scsi_plat->max_bytes_per_req = hba->max_xfer_bytes;
 
 	/*
 	 * In order to avoid any spurious interrupt immediately after
