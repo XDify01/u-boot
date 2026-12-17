@@ -23,6 +23,15 @@ config UFS_CADENCE
 	  This selects the platform driver for the Cadence UFS host
 	  controller present on present TI's J721e devices.
 
+config UFS_EXYNOS9610
+	bool "Samsung Exynos 9610/9611 UFS host controller"
+	depends on UFS && ARM64
+	help
+	  Glue driver for the UFS host controller in the Samsung Exynos 9610
+	  and 9611 SoCs, with the M-PHY/UniPro calibration from Samsung's
+	  kernel. Select this to read and write internal UFS storage on
+	  phones such as the Galaxy A51.
+
 config UFS_MEDIATEK
 	bool "MediaTek UFS Host Controller Driver"
 	depends on UFS && ARCH_MEDIATEK

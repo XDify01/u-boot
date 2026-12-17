@@ -2418,8 +2418,19 @@ int fsg_main_thread(void *common_)
 		}
 
 		ret = get_next_command(common);
-		if (ret)
+		/*
+		 * Only an abort (-EPIPE: Ctrl+C or an eject) or a pulled cable
+		 * ends the session. A bus reset, a Bulk-Only reset or a bad
+		 * CBW also fail the wait for a command, and Linux carries on
+		 * after them; ending here would drop the disk the moment a
+		 * host resets the port (as Windows does to recover, and as
+		 * usbipd does to attach the device to WSL).
+		 */
+		if (ret == -EPIPE ||
+		    (ret == -EIO && !g_dnl_board_usb_cable_connected()))
 			return ret;
+		if (ret)
+			return 0;
 
 		if (!exception_in_progress(common))
 			common->state = FSG_STATE_DATA_PHASE;
