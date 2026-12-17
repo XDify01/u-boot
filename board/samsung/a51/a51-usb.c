@@ -63,9 +63,18 @@
 #define DSTS_CONNECTSPD(x)		((x) & 0x7)
 #define DSTS_USBLNKST(x)		(((x) >> 18) & 0xf)
 
-/* USB IDs: CDC ACM as the Linux serial gadget, fastboot as Google's */
+/*
+ * USB IDs: CDC ACM as the Linux serial gadget, mass storage as the Linux
+ * storage gadget, fastboot as Google's. Mass storage needs IDs of its own:
+ * a Windows PC that has the fastboot driver installed binds it to every
+ * device with fastboot's IDs, so a disk under those IDs never shows up.
+ */
 #define A51_ACM_VENDOR_NUM		0x0525
 #define A51_ACM_PRODUCT_NUM		0xa4a7
+#define A51_UMS_VENDOR_NUM		0x0525
+#define A51_UMS_PRODUCT_NUM		0xa4a5
+/* Bulk-only mass storage wants a serial number of 12 hex digits or more */
+#define A51_USB_SERIAL			"A515F0000001"
 
 #define A51_STDIN_SCREEN		"serial,button-kbd"
 #define A51_STDOUT_SCREEN		"serial,vidconsole"
@@ -78,9 +87,15 @@ static bool a51_in_fastboot;
 
 int g_dnl_bind_fixup(struct usb_device_descriptor *dev, const char *name)
 {
+	if (!env_get("serial#"))
+		g_dnl_set_serialnumber(A51_USB_SERIAL);
+
 	if (!strcmp(name, "usb_serial_acm")) {
 		put_unaligned(cpu_to_le16(A51_ACM_VENDOR_NUM), &dev->idVendor);
 		put_unaligned(cpu_to_le16(A51_ACM_PRODUCT_NUM), &dev->idProduct);
+	} else if (!strcmp(name, "usb_dnl_ums")) {
+		put_unaligned(cpu_to_le16(A51_UMS_VENDOR_NUM), &dev->idVendor);
+		put_unaligned(cpu_to_le16(A51_UMS_PRODUCT_NUM), &dev->idProduct);
 	} else {
 		put_unaligned(cpu_to_le16(CONFIG_USB_GADGET_VENDOR_NUM),
 			      &dev->idVendor);
@@ -451,8 +466,9 @@ static int a51_usb_ums(void)
 
 	printf("\n  USB MASS STORAGE: every UFS logical unit (%s)\n", lus);
 	printf("  is now a disk on the PC, writable, with no protection.\n");
-	printf("  Linux: lsblk shows them; eject them before you leave.\n");
-	printf("  Press a volume key to leave.\n\n");
+	printf("  USB ID 0525:a4a5. Linux: lsblk. Windows: Disk Management\n");
+	printf("  (no drive letters: the partitions are not FAT/NTFS).\n");
+	printf("  Eject the disks on the PC, then press a volume key.\n\n");
 	a51_sync_video();
 	a51_flush_keys();
 
