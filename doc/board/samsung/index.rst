@@ -6,6 +6,7 @@ Samsung
 .. toctree::
    :maxdepth: 2
 
+   a51
    axy17lte
    e850-96
    exynos-mobile

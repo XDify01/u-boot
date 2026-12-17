@@ -1,0 +1,18 @@
+if TARGET_SAMSUNG_A51
+
+config ENV_SOURCE_FILE
+	default "a51"
+
+config LNX_KRNL_IMG_TEXT_OFFSET_BASE
+	default TEXT_BASE
+
+config SYS_BOARD
+	default "a51"
+
+config SYS_CONFIG_NAME
+	default "a51"
+
+config SYS_VENDOR
+	default "samsung"
+
+endif # TARGET_SAMSUNG_A51
