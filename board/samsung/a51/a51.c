@@ -3,14 +3,17 @@
  * Samsung Galaxy A51 (SM-A515F, Exynos 9611) board support
  *
  * U-Boot runs as the payload of Samsung's S-Boot, in the "kernel" slot of
- * the boot image, the same way uniLoader does. Milestone 1 only reports
- * on the panel where it landed: there is no serial console on this phone,
- * so everything goes to the framebuffer S-Boot leaves scanning out.
+ * the boot image, the same way uniLoader does. There is no serial console
+ * on this phone, so everything goes to the framebuffer S-Boot leaves
+ * scanning out. Milestone 2 adds the volume keys (driving the boot menu),
+ * an on-screen key test and reboot through the PMU.
  *
  * Based on board/samsung/exynos-mobile (Kaustabh Chakraborty).
  */
 
 #include <asm/armv8/mmu.h>
+#include <button.h>
+#include <command.h>
 #include <asm/io.h>
 #include <asm/sections.h>
 #include <asm/system.h>
@@ -20,8 +23,11 @@
 #include <init.h>
 #include <linux/libfdt.h>
 #include <linux/sizes.h>
+#include <linux/delay.h>
 #include <stdio.h>
 #include <string.h>
+#include <sysreset.h>
+#include <time.h>
 #include <timestamp.h>
 #include <version.h>
 #include <video.h>
@@ -32,6 +38,31 @@ DECLARE_GLOBAL_DATA_PTR;
 #define A51_DECON_F_BASE		0x148b0000
 #define A51_HW_SW_TRIG_CONTROL		0x70
 #define A51_HW_SW_TRIG_VAL		0x1281	/* as uniLoader board-a51.c */
+
+/*
+ * GPA1 bank of the ALIVE pin controller (vendor exynos9610.dts and kernel
+ * pin tables): Volume Up is pin 5, Volume Down pin 6, Power pin 7.
+ */
+#define A51_ALIVE_PINCTRL_BASE		0x11850000
+#define A51_GPA1_OFFSET			0x40
+#define A51_GPIO_CON			0x0
+#define A51_GPIO_DAT			0x4
+#define A51_GPIO_PUD			0x8
+
+/*
+ * PMU (vendor exynos9610.dts system-controller@11860000). Reboot the way
+ * the stock kernel does (exynos-reboot.c, sec_reboot.c): tell S-Boot why
+ * in INFORM3, mark a normal reboot in INFORM2 so S-Boot does not fall into
+ * the charge-only mode, then pull SWRESET.
+ */
+#define A51_PMU_BASE			0x11860000
+#define A51_PMU_SWRESET			0x0400
+#define A51_PMU_INFORM2			0x0808
+#define A51_PMU_INFORM3			0x080c
+#define A51_REBOOT_MAGIC_SHIFT		16
+#define A51_REBOOT_MAGIC_NORMAL		0x4e
+#define A51_RESET_REASON_UNKNOWN	0x12345670
+#define A51_RESET_REASON_DOWNLOAD	0x12345671
 
 /* Framebuffer S-Boot leaves running (also in the device tree) */
 #define A51_FB_BASE			0xca000000UL
@@ -224,18 +255,34 @@ static void a51_sync_video(void)
 		video_sync(dev, true);
 }
 
+/* GPA1 registers, at the address the GPIO driver uses (from the DT) */
+static ulong a51_gpa1_base(void)
+{
+	ofnode node;
+	fdt_addr_t base;
+
+	node = ofnode_by_compatible(ofnode_null(),
+				    "samsung,exynos9610-pinctrl");
+	base = ofnode_get_addr(node);
+	if (base == FDT_ADDR_T_NONE)
+		base = A51_ALIVE_PINCTRL_BASE;
+
+	return base + A51_GPA1_OFFSET;
+}
+
 int board_late_init(void)
 {
 	ulong prev_fdt = get_prev_bl_fdt_addr();
 	unsigned int el = current_el();
 	unsigned int i;
+	ulong gpa1;
 	u64 cntfrq;
 
 	asm volatile("mrs %0, cntfrq_el0" : "=r" (cntfrq));
 
 	printf("\n");
 	printf("================================================\n");
-	printf("  U-Boot A51 M1  %s\n", PLAIN_VERSION);
+	printf("  U-Boot A51 M2  %s\n", PLAIN_VERSION);
 	printf("  Samsung Galaxy A51 (SM-A515F, Exynos 9611)\n");
 	printf("  built %s %s\n", U_BOOT_DATE, U_BOOT_TIME);
 	printf("================================================\n\n");
@@ -273,8 +320,148 @@ int board_late_init(void)
 	} else {
 		printf("  x0 is outside DRAM, not read\n");
 	}
+
+	/* How S-Boot left the key pins, before U-Boot touches them */
+	gpa1 = a51_gpa1_base();
+	printf("  GPA1 from S-Boot: CON 0x%08x DAT 0x%02x PUD 0x%08x\n",
+	       readl(gpa1 + A51_GPIO_CON), readl(gpa1 + A51_GPIO_DAT) & 0xff,
+	       readl(gpa1 + A51_GPIO_PUD));
 	printf("\n");
 	a51_sync_video();
 
 	return 0;
 }
+
+static void __noreturn a51_pmu_reset(u32 reason)
+{
+	ulong pmu = A51_PMU_BASE;
+	u32 val;
+
+	val = readl(pmu + A51_PMU_INFORM2);
+	val &= ~(0xffU << A51_REBOOT_MAGIC_SHIFT);
+	val |= A51_REBOOT_MAGIC_NORMAL << A51_REBOOT_MAGIC_SHIFT;
+	writel(val, pmu + A51_PMU_INFORM2);
+	writel(reason, pmu + A51_PMU_INFORM3);
+	writel(0x1, pmu + A51_PMU_SWRESET);
+
+	for (;;)
+		;
+}
+
+static int a51_sysreset_request(struct udevice *dev, enum sysreset_t type)
+{
+	if (type != SYSRESET_WARM && type != SYSRESET_COLD)
+		return -EPROTONOSUPPORT;
+
+	a51_pmu_reset(A51_RESET_REASON_UNKNOWN);
+}
+
+static struct sysreset_ops a51_sysreset_ops = {
+	.request = a51_sysreset_request,
+};
+
+U_BOOT_DRIVER(a51_sysreset) = {
+	.name	= "a51_sysreset",
+	.id	= UCLASS_SYSRESET,
+	.ops	= &a51_sysreset_ops,
+};
+
+U_BOOT_DRVINFO(a51_sysreset) = {
+	.name	= "a51_sysreset",
+};
+
+static int do_a51reboot(struct cmd_tbl *cmdtp, int flag, int argc,
+			char *const argv[])
+{
+	u32 reason = A51_RESET_REASON_UNKNOWN;
+
+	if (argc > 2)
+		return CMD_RET_USAGE;
+	if (argc == 2) {
+		if (strcmp(argv[1], "download"))
+			return CMD_RET_USAGE;
+		reason = A51_RESET_REASON_DOWNLOAD;
+	}
+
+	printf("Rebooting%s...\n", argc == 2 ? " to download mode" : "");
+	a51_sync_video();
+	mdelay(300);
+	a51_pmu_reset(reason);
+}
+
+U_BOOT_CMD(a51reboot, 2, 0, do_a51reboot,
+	   "reboot the phone through the PMU",
+	   "          - normal reboot\n"
+	   "a51reboot download - reboot to Samsung download mode (Odin)");
+
+static const char *a51_button_state(struct udevice *dev)
+{
+	if (!dev)
+		return "n/a ";
+
+	switch (button_get_state(dev)) {
+	case BUTTON_ON:
+		return "DOWN";
+	case BUTTON_OFF:
+		return "up  ";
+	default:
+		return "err ";
+	}
+}
+
+/*
+ * Show the raw GPA1 pin register next to what the button driver makes of
+ * it, so a photo of the screen tells whether the keys are read at all and
+ * which bit moves for which key.
+ */
+static int do_a51keys(struct cmd_tbl *cmdtp, int flag, int argc,
+		      char *const argv[])
+{
+	struct udevice *up = NULL, *down = NULL;
+	ulong secs = 10, start, now;
+	u32 con, dat, last_dat = ~0U;
+	unsigned int presses = 0;
+	ulong last_print = 0;
+	ulong gpa1 = a51_gpa1_base();
+
+	if (argc > 1)
+		secs = dectoul(argv[1], NULL);
+
+	if (button_get_by_label("Volume Up", &up))
+		printf("  Volume Up button: not found\n");
+	if (button_get_by_label("Volume Down", &down))
+		printf("  Volume Down button: not found\n");
+
+	printf("\n  KEY TEST: press the volume keys (%lu s)\n", secs);
+	printf("  GPA1 bit 5 = Vol Up, bit 6 = Vol Down, bit 7 = Power\n");
+	printf("  (bit 0 = pressed, active low)\n\n");
+
+	start = get_timer(0);
+	do {
+		now = get_timer(start);
+		con = readl(gpa1 + A51_GPIO_CON);
+		dat = readl(gpa1 + A51_GPIO_DAT) & 0xff;
+
+		if (dat != last_dat || now - last_print >= 250) {
+			if (last_dat != ~0U && dat != last_dat)
+				presses++;
+			printf("\r  DAT 0x%02x CON 0x%08x  Up %s  Down %s  %2lus ",
+			       dat, con, a51_button_state(up),
+			       a51_button_state(down),
+			       (secs * 1000 - min(now, secs * 1000)) / 1000);
+			a51_sync_video();
+			last_dat = dat;
+			last_print = now;
+		}
+		mdelay(10);
+	} while (now < secs * 1000);
+
+	printf("\n  %u changes seen\n\n", presses);
+	a51_sync_video();
+
+	return CMD_RET_SUCCESS;
+}
+
+U_BOOT_CMD(a51keys, 2, 0, do_a51keys,
+	   "show the raw volume key pins on screen",
+	   "[seconds] - live GPA1 register and button state, default 10 s");
