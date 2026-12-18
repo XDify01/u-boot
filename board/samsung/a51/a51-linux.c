@@ -10,7 +10,9 @@
  *  - The reserved-memory regions S-Boot describes in the device tree it
  *    passes in x0 are recorded at start-up, before anything can reuse
  *    that memory, and are carried into the Linux device tree as no-map
- *    regions (env linux_sboot_rsv=0 turns this off).
+ *    regions, as env linux_sboot_rsv selects: 0 none (the default, the
+ *    same memory map uniLoader gives), 1 all, or a list of region names
+ *    ("modem_if gnss_if" carries only those, "-modem_if" all but that).
  *  - The panel's simple-framebuffer is kept: a Linux device tree without
  *    one gets a /chosen/framebuffer node built from U-Boot's own.
  *  - U-Boot's own device tree is refused for Linux, since it has no CPUs
@@ -27,6 +29,7 @@
 #include <bootm.h>
 #include <command.h>
 #include <console.h>
+#include <cyclic.h>
 #include <env.h>
 #include <fdt_support.h>
 #include <fdtdec.h>
@@ -274,21 +277,86 @@ static const char *a51_hits_payload(u64 base, u64 size)
 	return NULL;
 }
 
+/* Is @name in @list: 1 as a plain entry, -1 as "-name", 0 not at all */
+static int a51_rsv_listed(const char *list, const char *name)
+{
+	size_t nlen = strlen(name);
+	const char *p = list;
+	int found = 0;	/* 1 listed, -1 listed with '-' */
+
+	while (*p) {
+		bool minus = false;
+		size_t len;
+
+		p += strspn(p, " ,");
+		if (*p == '-') {
+			minus = true;
+			p++;
+		}
+		len = strcspn(p, " ,");
+		if (len && len == nlen && !strncmp(p, name, len))
+			found = minus ? -1 : 1;
+		p += len;
+	}
+
+	return found;
+}
+
+/* Does the list hold any name without a '-'? */
+static bool a51_rsv_list_has_plus(const char *list)
+{
+	const char *p = list;
+
+	while (*p) {
+		size_t len;
+
+		p += strspn(p, " ,");
+		len = strcspn(p, " ,");
+		if (len && *p != '-')
+			return true;
+		p += len;
+	}
+
+	return false;
+}
+
+/*
+ * linux_sboot_rsv: unset or "0" carries nothing, "1" everything, anything
+ * else is a list of region names: plain names are carried, "-name" are
+ * not, and a list made only of "-name" entries starts from everything.
+ */
+static bool a51_rsv_wanted(const char *name)
+{
+	const char *list = env_get("linux_sboot_rsv");
+	int listed;
+
+	if (!list || !*list || !strcmp(list, "0") || !strcmp(list, "n") ||
+	    !strcmp(list, "no"))
+		return false;
+	if (!strcmp(list, "1") || !strcmp(list, "y") || !strcmp(list, "yes"))
+		return true;
+
+	listed = a51_rsv_listed(list, name);
+	if (listed)
+		return listed > 0;
+
+	return !a51_rsv_list_has_plus(list);
+}
+
 static void a51_fixup_sboot_rsv(void *blob, struct bd_info *bd)
 {
-	int i, added = 0, kept = 0, outside = 0;
+	int i, added = 0, kept = 0, outside = 0, skipped = 0;
 	const char *hit;
 	char name[48];
 	int ret;
 
-	if (!env_get_yesno("linux_sboot_rsv")) {
-		printf("   S-Boot reserved memory: not carried (linux_sboot_rsv=0)\n");
-		return;
-	}
-
 	for (i = 0; i < a51_rsv_count; i++) {
 		struct a51_rsv *r = &a51_rsv[i];
 
+		if (!a51_rsv_wanted(r->name)) {
+			skipped++;
+			continue;
+		}
 		if (!a51_in_linux_ram(bd, r->base, r->size)) {
 			outside++;
 			continue;
@@ -321,8 +389,13 @@ static void a51_fixup_sboot_rsv(void *blob, struct bd_info *bd)
 		added++;
 	}
 
-	printf("   S-Boot reserved memory: %d added, %d already in the DT, %d outside RAM\n",
-	       added, kept, outside);
+	if (!added && !kept && !outside) {
+		printf("   S-Boot reserved memory: not carried (linux_sboot_rsv=%s)\n",
+		       env_get("linux_sboot_rsv") ?: "0");
+		return;
+	}
+	printf("   S-Boot reserved memory: %d added, %d already in the DT, %d outside RAM, %d left out\n",
+	       added, kept, outside, skipped);
 }
 
 /* Cells a child of @node uses, the way Linux reads them (parents upward) */
@@ -764,19 +837,69 @@ static void a51_linux_info(void)
 	for (i = 0; i < a51_rsv_count; i++) {
 		struct a51_rsv *r = &a51_rsv[i];
 
-		printf("  0x%09llx + 0x%08llx  %-20s %s\n",
+		printf("  0x%09llx + 0x%08llx  %-20s %-11s %s\n",
 		       (unsigned long long)r->base, (unsigned long long)r->size,
 		       r->name,
 		       !a51_in_linux_ram(bd, r->base, r->size) ? "outside RAM" :
-		       r->memreserve ? "memreserve" : "no-map");
+		       r->memreserve ? "memreserve" : "no-map",
+		       a51_rsv_wanted(r->name) ? "carried" : "-");
 	}
-	printf("Carried into Linux: %s (linux_sboot_rsv)\n",
-	       env_get_yesno("linux_sboot_rsv") ? "yes" : "no");
+	printf("linux_sboot_rsv: %s (0 none, 1 all, or names; \"-name\" leaves one out)\n",
+	       env_get("linux_sboot_rsv") ?: "0");
 	printf("Load addresses: kernel 0x%lx, ramdisk 0x%lx, fdt 0x%lx, stage 0x%lx\n",
 	       env_get_hex("kernel_addr_r", A51_KERNEL_ADDR),
 	       env_get_hex("ramdisk_addr_r", A51_RAMDISK_ADDR),
 	       env_get_hex("fdt_addr_r", A51_FDT_ADDR), A51_STAGE_ADDR);
 	printf("linux_part: %s\n", env_get("linux_part") ?: "(unset: standard boot)");
+}
+
+/*
+ * Print a Linux ramoops zone (struct persistent_ram_buffer: signature,
+ * start, size, then the text) as plain text. The kernel's A51 device tree
+ * puts the console log at 0xf9d90000. Records in this area come back with
+ * a few flipped bits after a reset, so the header is only shown, not
+ * trusted: the text runs from the start of the data to the first long
+ * stretch of erased (0xff) or empty bytes.
+ */
+static void a51_linux_log(ulong addr, ulong max)
+{
+	const u8 *p = (const u8 *)addr;
+	ulong i, end, run = 0;
+	int col = 0;
+
+	printf("ramoops zone at 0x%lx: signature 0x%08x start 0x%x size 0x%x\n",
+	       addr, get_unaligned_le32(p), get_unaligned_le32(p + 4),
+	       get_unaligned_le32(p + 8));
+
+	for (end = 12; end < max; end++) {
+		if (p[end] == 0xff || p[end] == 0x00) {
+			if (++run >= 64) {
+				end -= run - 1;
+				break;
+			}
+		} else {
+			run = 0;
+		}
+	}
+
+	for (i = 12; i < end; i++) {
+		char c = p[i] & 0x7f;	/* most damage is in bit 7 */
+
+		if (c == '\n') {
+			putc('\n');
+			col = 0;
+			continue;
+		}
+		putc(c >= 0x20 && c < 0x7f ? c : '.');
+		if (++col >= 160) {
+			putc('\n');
+			col = 0;
+		}
+		if (!(i & 0xfff))
+			schedule();
+	}
+	printf("\n-- %lu bytes --\n", end > 12 ? end - 12 : 0);
+	a51_sync_video();
 }
 
 static int do_a51linux(struct cmd_tbl *cmdtp, int flag, int argc,
@@ -802,6 +925,12 @@ static int do_a51linux(struct cmd_tbl *cmdtp, int flag, int argc,
 		return CMD_RET_FAILURE;
 	}
 
+	if (!strcmp(argv[1], "log")) {
+		addr = argc > 2 ? hextoul(argv[2], NULL) : 0xf9d90000;
+		a51_linux_log(addr, argc > 3 ? hextoul(argv[3], NULL) : 0x80000);
+		return CMD_RET_SUCCESS;
+	}
+
 	if (!strcmp(argv[1], "info")) {
 		if (argc > 2) {
 			addr = hextoul(argv[2], NULL);
@@ -818,7 +947,7 @@ static int do_a51linux(struct cmd_tbl *cmdtp, int flag, int argc,
 	return CMD_RET_USAGE;
 }
 
-U_BOOT_CMD(a51linux, 3, 0, do_a51linux,
+U_BOOT_CMD(a51linux, 4, 0, do_a51linux,
 	   "boot Linux on the A51",
 	   "auto          - boot the image in ${linux_part}, else extlinux/EFI\n"
 	   "                found on UFS (standard boot)\n"
@@ -826,4 +955,6 @@ U_BOOT_CMD(a51linux, 3, 0, do_a51linux,
 	   "                the dtb or second section) loaded at addr\n"
 	   "a51linux part <name> - the same, read from a UFS partition\n"
 	   "a51linux info [fdt] - S-Boot reserved memory and load addresses\n"
-	   "                (fdt: read the list from that device tree instead)");
+	   "                (fdt: read the list from that device tree instead)\n"
+	   "a51linux log [addr [len]] - the last Linux console log kept in\n"
+	   "                ramoops (default 0xf9d90000, 0x80000 bytes)");

@@ -387,7 +387,7 @@ int board_late_init(void)
 
 	printf("\n");
 	printf("================================================\n");
-	printf("  U-Boot A51 M6 %s\n", PLAIN_VERSION);
+	printf("  U-Boot A51 M6.1 %s\n", PLAIN_VERSION);
 	printf("  Samsung Galaxy A51 (SM-A515F, Exynos 9611)\n");
 	printf("  built %s %s\n", U_BOOT_DATE, U_BOOT_TIME);
 	printf("================================================\n\n");
