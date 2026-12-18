@@ -349,10 +349,11 @@ static void a51_print_pmu(void)
 {
 	ulong pmu = A51_PMU_BASE;
 
-	printf("  PMU: RST_STAT 0x%08x INFORM2 0x%08x INFORM3 0x%08x\n",
+	/* Short lines: the phone's console is about 66 columns wide */
+	printf("  PMU: RST_STAT %08x INFORM2 %08x INFORM3 %08x\n",
 	       readl(pmu + A51_PMU_RST_STAT), readl(pmu + A51_PMU_INFORM2),
 	       readl(pmu + A51_PMU_INFORM3));
-	printf("       PS_HOLD 0x%08x DISABLE_WDT 0x%08x MASK_WDT 0x%08x\n",
+	printf("       PS_HOLD %08x WDT disable %08x mask %08x\n",
 	       readl(pmu + A51_PMU_PS_HOLD_CONTROL),
 	       readl(pmu + A51_PMU_DISABLE_WDT),
 	       readl(pmu + A51_PMU_MASK_WDT_RESET));
@@ -370,7 +371,7 @@ int board_late_init(void)
 
 	printf("\n");
 	printf("================================================\n");
-	printf("  U-Boot A51 M5 %s\n", PLAIN_VERSION);
+	printf("  U-Boot A51 M5.1 %s\n", PLAIN_VERSION);
 	printf("  Samsung Galaxy A51 (SM-A515F, Exynos 9611)\n");
 	printf("  built %s %s\n", U_BOOT_DATE, U_BOOT_TIME);
 	printf("================================================\n\n");

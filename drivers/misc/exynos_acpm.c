@@ -17,6 +17,9 @@
  * Everything the table says is checked against the SRAM size before it
  * is used, so a firmware that is not running (or a different layout)
  * makes the driver refuse to talk instead of writing to random SRAM.
+ * The check is per channel: the 9610 firmware has single-entry channels
+ * whose queues live in the mailbox's own registers (outside the SRAM),
+ * and those must not stop the PMIC channel from working.
  */
 
 #include <dm.h>
@@ -76,6 +79,7 @@ struct acpm_chan {
 	u32 elem;
 	struct acpm_queue to_apm;
 	struct acpm_queue from_apm;
+	int err;		/* 0 when this channel checked out */
 	bool drained;
 };
 
@@ -112,12 +116,6 @@ static int acpm_parse_chan(struct exynos_acpm_priv *priv, u32 table,
 	ch->id = acpm_rd(priv, desc + IPC_CH_ID);
 	ch->len = acpm_rd(priv, desc + IPC_CH_Q_LEN);
 	ch->elem = acpm_rd(priv, desc + IPC_CH_Q_ELEM_SIZE);
-
-	if (ch->id >= ACPM_MAX_CHANNELS || ch->len < 2 || ch->len > 64 ||
-	    ch->elem < 8 || ch->elem > 64 || (ch->elem & 3))
-		return -EINVAL;
-
-	qsize = ch->len * ch->elem;
 	ch->to_apm.rear = acpm_rd(priv, desc + IPC_CH_RX_REAR);
 	ch->to_apm.front = acpm_rd(priv, desc + IPC_CH_RX_FRONT);
 	ch->to_apm.base = acpm_rd(priv, desc + IPC_CH_RX_BASE);
@@ -125,6 +123,11 @@ static int acpm_parse_chan(struct exynos_acpm_priv *priv, u32 table,
 	ch->from_apm.front = acpm_rd(priv, desc + IPC_CH_TX_FRONT);
 	ch->from_apm.base = acpm_rd(priv, desc + IPC_CH_TX_BASE);
 
+	if (ch->id >= ACPM_MAX_CHANNELS || ch->len < 2 || ch->len > 64 ||
+	    ch->elem < 8 || ch->elem > 64 || (ch->elem & 3))
+		return -EINVAL;
+
+	qsize = ch->len * ch->elem;
 	if (!acpm_fits(priv, ch->to_apm.rear, 4) ||
 	    !acpm_fits(priv, ch->to_apm.front, 4) ||
 	    !acpm_fits(priv, ch->to_apm.base, qsize) ||
@@ -139,7 +142,6 @@ static int acpm_parse_chan(struct exynos_acpm_priv *priv, u32 table,
 static int acpm_parse(struct exynos_acpm_priv *priv)
 {
 	u32 table, n, i;
-	int ret;
 
 	if (!acpm_fits(priv, priv->initdata, INIT_SIZE))
 		return -EINVAL;
@@ -151,11 +153,9 @@ static int acpm_parse(struct exynos_acpm_priv *priv)
 	    !acpm_fits(priv, table, n * IPC_CH_SIZE))
 		return -ENODEV;
 
-	for (i = 0; i < n; i++) {
-		ret = acpm_parse_chan(priv, table, i);
-		if (ret)
-			return ret;
-	}
+	/* A channel that does not check out only disables that channel */
+	for (i = 0; i < n; i++)
+		priv->chan[i].err = acpm_parse_chan(priv, table, i);
 	priv->nchan = n;
 
 	return 0;
@@ -248,6 +248,8 @@ int exynos_acpm_xfer(struct udevice *dev, unsigned int chan,
 	if (chan >= priv->nchan)
 		return -EINVAL;
 	ch = &priv->chan[chan];
+	if (ch->err)
+		return ch->err;
 
 	acpm_drain(priv, ch);
 
@@ -330,17 +332,36 @@ void exynos_acpm_print_info(struct udevice *dev)
 	struct exynos_acpm_priv *priv = dev_get_priv(dev);
 	unsigned int i;
 
-	printf("  ACPM: SRAM 0x%lx + 0x%lx, table at +0x%lx: %s (%d)\n",
+	/* Lines kept short: the phone's console is about 66 columns wide */
+	printf("  ACPM: SRAM 0x%lx+0x%lx table +0x%lx: %s (%d)\n",
 	       priv->sram, priv->sram_size, priv->initdata,
-	       priv->state ? "not usable" : "ok", priv->state);
+	       priv->state ? "bad" : "ok", priv->state);
 	printf("  mailbox APM->AP status 0x%08x\n",
 	       readl(priv->mbox + MBOX_INTSR1));
+
+	if (priv->state) {
+		/* Raw table words, to see what the firmware put there */
+		if (!acpm_fits(priv, priv->initdata, INIT_SIZE))
+			return;
+		for (i = 0; i < 0x20; i += 4)
+			printf("  +%02x %08x %08x %08x %08x\n", i * 4,
+			       acpm_rd(priv, priv->initdata + i * 4),
+			       acpm_rd(priv, priv->initdata + i * 4 + 4),
+			       acpm_rd(priv, priv->initdata + i * 4 + 8),
+			       acpm_rd(priv, priv->initdata + i * 4 + 12));
+		return;
+	}
 
 	for (i = 0; i < priv->nchan; i++) {
 		struct acpm_chan *ch = &priv->chan[i];
 
-		printf("  ch%-2u id %-2u len %-2u elem %-2u to APM %u/%u, "
-		       "from APM %u/%u\n", i, ch->id, ch->len, ch->elem,
+		if (ch->err) {
+			printf("  ch%u id %u len %u elem %u: unused (%d)\n",
+			       i, ch->id, ch->len, ch->elem, ch->err);
+			continue;
+		}
+		printf("  ch%u id %u len %u elem %u, to %u/%u, from %u/%u\n",
+		       i, ch->id, ch->len, ch->elem,
 		       acpm_rd(priv, ch->to_apm.rear),
 		       acpm_rd(priv, ch->to_apm.front),
 		       acpm_rd(priv, ch->from_apm.rear),
