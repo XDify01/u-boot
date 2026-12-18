@@ -7,7 +7,8 @@
  * Milestone 2: the ALIVE pin controller and the volume keys, which drive
  * the boot menu. Milestones 3 and 4: USB and UFS. Milestone 5: the power
  * key, the APM firmware link (ACPM) with the S2MPU09 PMIC behind it, and
- * the watchdog.
+ * the watchdog. Milestone 6 boots Linux with its own device tree (the
+ * mainline exynos9611-a51.dtb), never this one.
  *
  * The memory banks are the ones the stock S-Boot hands to the kernel on
  * a 6 GB A515F (bootloader rev 8), as recorded in the mainline A51 tree
@@ -25,6 +26,12 @@
 	compatible = "samsung,a51", "samsung,exynos9610";
 	#address-cells = <2>;
 	#size-cells = <1>;
+
+	/*
+	 * Marks this tree as U-Boot's own: it has no CPUs or interrupt
+	 * controller, so the board code refuses to hand it to Linux.
+	 */
+	u-boot,a51-own-dt;
 
 	aliases {
 		pinctrl0 = &pinctrl_alive;

@@ -365,10 +365,8 @@ static int a51_chain_prepare(ulong addr, ulong *entry)
 	return 0;
 }
 
-static void __noreturn a51_chain_jump(ulong entry)
+void a51_usb_quiesce(void)
 {
-	void (*payload)(ulong, ulong, ulong, ulong) = (void *)entry;
-	ulong x0 = get_prev_bl_fdt_addr();
 	struct udevice *dev;
 	struct uclass *uc;
 
@@ -376,6 +374,14 @@ static void __noreturn a51_chain_jump(ulong entry)
 	a51_usb_console_off();
 	uclass_id_foreach_dev(UCLASS_USB_GADGET_GENERIC, dev, uc)
 		device_remove(dev, DM_REMOVE_NORMAL);
+}
+
+static void __noreturn a51_chain_jump(ulong entry)
+{
+	void (*payload)(ulong, ulong, ulong, ulong) = (void *)entry;
+	ulong x0 = get_prev_bl_fdt_addr();
+
+	a51_usb_quiesce();
 
 	printf("Jumping to 0x%lx (x0 = 0x%lx, as S-Boot passed it)\n\n",
 	       entry, x0);
@@ -430,7 +436,9 @@ static int a51_usb_fastboot(bool ufs)
 		ulong addr = a51_chain_pending;
 
 		a51_chain_pending = 0;
-		if (!a51_chain_prepare(addr, &entry))
+		if (a51_linux_bootimg(addr))
+			a51_linux_boot_bootimg(addr);
+		else if (!a51_chain_prepare(addr, &entry))
 			a51_chain_jump(entry);
 		printf("Not booting the downloaded image\n");
 	}
@@ -557,6 +565,10 @@ static int do_a51chain(struct cmd_tbl *cmdtp, int flag, int argc,
 		return CMD_RET_USAGE;
 
 	addr = hextoul(argv[1], NULL);
+	if (a51_linux_bootimg(addr)) {
+		a51_linux_boot_bootimg(addr);
+		return CMD_RET_FAILURE;
+	}
 	if (a51_chain_prepare(addr, &entry))
 		return CMD_RET_FAILURE;
 
@@ -566,5 +578,6 @@ static int do_a51chain(struct cmd_tbl *cmdtp, int flag, int argc,
 U_BOOT_CMD(a51chain, 2, 0, do_a51chain,
 	   "start a U-Boot (or other payload) loaded in RAM",
 	   "addr - start the payload at addr; an Android boot image there\n"
-	   "       is unpacked first. x0 is what S-Boot passed.\n"
+	   "       is unpacked first. x0 is what S-Boot passed. A boot image\n"
+	   "       holding Linux is booted with booti instead.\n"
 	   "a51chain -d   - (fastboot) start the downloaded image after fastboot");
