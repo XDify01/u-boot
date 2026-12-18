@@ -277,6 +277,22 @@ int dram_init(void)
 	return 0;
 }
 
+/*
+ * Samsung's hypervisor (uH, which owns EL2) keeps its early heap in the
+ * top 26 MiB of the 0x880000000 bank: S-Boot marks it el2-earlymem in the
+ * device tree it hands on, and Linux reserves it. Relocate U-Boot (image,
+ * heap and stack) below it instead of to the very top of the bank.
+ */
+#define A51_UH_EARLYMEM			0x8fe600000ULL
+
+phys_addr_t board_get_usable_ram_top(phys_size_t total_size)
+{
+	if (gd->ram_base < A51_UH_EARLYMEM && gd->ram_top > A51_UH_EARLYMEM)
+		return A51_UH_EARLYMEM;
+
+	return gd->ram_top;
+}
+
 int dram_init_banksize(void)
 {
 	unsigned int i;
@@ -371,7 +387,7 @@ int board_late_init(void)
 
 	printf("\n");
 	printf("================================================\n");
-	printf("  U-Boot A51 M5.1 %s\n", PLAIN_VERSION);
+	printf("  U-Boot A51 M6.1 %s\n", PLAIN_VERSION);
 	printf("  Samsung Galaxy A51 (SM-A515F, Exynos 9611)\n");
 	printf("  built %s %s\n", U_BOOT_DATE, U_BOOT_TIME);
 	printf("================================================\n\n");
@@ -401,10 +417,11 @@ int board_late_init(void)
 	if (prev_fdt && a51_addr_in_dram(prev_fdt, SZ_64)) {
 		const void *fdt = (const void *)prev_fdt;
 
-		if (!fdt_check_header(fdt))
+		if (!fdt_check_header(fdt)) {
 			printf("  x0 holds a device tree (%u bytes)\n",
 			       fdt_totalsize(fdt));
-		else
+			a51_linux_capture(fdt);
+		} else
 			printf("  x0 is not a device tree\n");
 	} else {
 		printf("  x0 is outside DRAM, not read\n");
