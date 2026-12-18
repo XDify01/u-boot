@@ -26,7 +26,8 @@ Status (milestone 1)
   and the DRAM banks.
 - Not yet supported (milestone 1): buttons, clocks, pinctrl, USB, UFS,
   EFI, watchdog. Milestone 2 added the volume keys and a boot menu,
-  milestone 3 the USB port (see below).
+  milestone 3 the USB port, milestone 4 UFS and milestone 5 the power
+  key, power off and the watchdog (see below).
 
 The DRAM banks in ``exynos9611-a51.dts`` are the ones S-Boot reports on a
 6 GB SM-A515F with bootloader revision 8. The gaps below 4 GiB are firmware
@@ -41,8 +42,8 @@ kernel) and the DWC3 controller at ``0x13200000`` is driven by
 requests the USB clocks in CMU_USB and CMU_TOP itself.
 
 - At boot, ``a51usb boot 15`` waits up to 15 seconds for a PC and then
-  adds a CDC ACM serial console (``usbacm``) next to the screen. A volume
-  key skips the wait; holding Volume Down while U-Boot starts keeps USB
+  adds a CDC ACM serial console (``usbacm``) next to the screen. Any key
+  skips the wait; holding a volume key while U-Boot starts keeps USB
   off. The PC sees ``0525:a4a7`` (``/dev/ttyACM0`` on Linux).
 - ``a51usb fastboot`` runs fastboot from RAM only: nothing writes to the
   UFS. The buffer is 256 MiB at ``0x90000000``. ``fastboot boot`` starts
@@ -51,6 +52,29 @@ requests the USB clocks in CMU_USB and CMU_TOP itself.
   as is, with the ``x0`` S-Boot passed. Fastboot shows up as
   ``18d1:4ee0``.
 - ``a51usb status`` prints the USB clock, PHY and controller registers.
+
+Keys, reset and power off (milestone 5)
+---------------------------------------
+- All three keys are SoC pins in the ALIVE block: Volume Up ``gpa1-5``,
+  Volume Down ``gpa1-6`` and Power ``gpa1-7``, all active low. In the boot
+  menu Volume Up and Volume Down move the selection and Power picks the
+  entry. ``button list`` shows them.
+- ``reset`` (and ``a51reboot``) stops the APM firmware, sets the reboot
+  marks in the PMU ``INFORM2``/``INFORM3`` registers for S-Boot and pulls
+  ``SWRESET``. If the SoC is still running a second later, the cluster 0
+  watchdog is fired instead. Setting ``a51_acpm_stop=0`` skips the APM
+  stop.
+- ``poweroff`` waits for the Power key to be let go, turns off the PMIC's
+  automatic restart (WTSR and SMPL in the S2MPU09 RTC block), stops the
+  APM firmware and drops ``PS_HOLD``. With a charger plugged in the phone
+  comes back up in S-Boot's charging screen, as with the stock kernel.
+- The S2MPU09 PMIC sits on the SPEEDY bus owned by the APM firmware, so it
+  is reached through the ACPM queues in the APM SRAM (``exynos_acpm``,
+  polled) rather than over I2C. ``a51power`` prints the PMU, ACPM and PMIC
+  state; ``pmic dev pmic; pmic dump`` reads all PMIC registers.
+- The watchdog driver (``exynos9610_wdt``) touches no register until it is
+  started (``wdt dev watchdog@10050000; wdt start 20000``); it is not
+  started at boot.
 
 Building
 --------

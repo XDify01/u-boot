@@ -5,7 +5,9 @@
  * Milestone 1: just enough for U-Boot to run as the S-Boot payload and
  * print to the panel through the framebuffer that S-Boot leaves running.
  * Milestone 2: the ALIVE pin controller and the volume keys, which drive
- * the boot menu. Clocks, UFS and USB come in later milestones.
+ * the boot menu. Milestones 3 and 4: USB and UFS. Milestone 5: the power
+ * key, the APM firmware link (ACPM) with the S2MPU09 PMIC behind it, and
+ * the watchdog.
  *
  * The memory banks are the ones the stock S-Boot hands to the kernel on
  * a 6 GB A515F (bootloader rev 8), as recorded in the mainline A51 tree
@@ -78,18 +80,26 @@
 	};
 
 	/*
-	 * Volume keys (vendor exynos9611-a51_eur_open_*.dts, gpio_keys):
-	 * Volume Down on gpa1-6, Volume Up on gpa1-5, both active low with
-	 * the pull-ups on the board (the vendor pin config sets no pull).
+	 * Keys (vendor exynos9611-a51_eur_open_*.dts, gpio_keys): Volume Up
+	 * on gpa1-5, Volume Down on gpa1-6, Power on gpa1-7, all active low
+	 * with the pull-ups on the board (the vendor pin config sets no
+	 * pull). The power key is a plain SoC pin as well as the PMIC's
+	 * power-on input, so it can be read like the other two.
 	 *
 	 * The codes are what the boot menu needs, not the keys' own codes:
-	 * Volume Down moves the selection (Down) and Volume Up picks the
-	 * entry (Enter). The power key (gpa1-7) is left out on purpose.
+	 * Volume Up moves the selection up, Volume Down moves it down and
+	 * Power picks the entry (Enter).
 	 */
 	gpio-keys {
 		compatible = "gpio-keys";
 		pinctrl-names = "default";
-		pinctrl-0 = <&key_voldown &key_volup>;
+		pinctrl-0 = <&key_volup &key_voldown &key_power>;
+
+		key-volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_UP>;
+			gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+		};
 
 		key-volume-down {
 			label = "Volume Down";
@@ -97,10 +107,10 @@
 			gpios = <&gpa1 6 GPIO_ACTIVE_LOW>;
 		};
 
-		key-volume-up {
-			label = "Volume Up";
+		key-power {
+			label = "Power";
 			linux,code = <KEY_ENTER>;
-			gpios = <&gpa1 5 GPIO_ACTIVE_LOW>;
+			gpios = <&gpa1 7 GPIO_ACTIVE_LOW>;
 		};
 	};
 
@@ -154,6 +164,12 @@
 
 			key_volup: key-volup-pins {
 				samsung,pins = "gpa1-5";
+				samsung,pin-function = <0>;
+				samsung,pin-pud = <0>;
+			};
+
+			key_power: key-power-pins {
+				samsung,pins = "gpa1-7";
 				samsung,pin-function = <0>;
 				samsung,pin-pud = <0>;
 			};
@@ -219,6 +235,44 @@
 			reg-names = "hci", "vs_hci", "unipro", "ufsp", "phy",
 				    "pmu", "sysreg", "cmu_top", "cmu_fsys",
 				    "pinctrl_fsys", "pinctrl_top";
+		};
+
+		/*
+		 * Link to the APM firmware (vendor exynos9610.dts acpm_ipc):
+		 * mailbox and the APM SRAM holding the command queues. The
+		 * firmware describes its queues in a table at initdata-base.
+		 * Channel 4 is the one the stock kernel stops the APM on
+		 * before a reset or power off.
+		 */
+		acpm: acpm@11900000 {
+			compatible = "samsung,exynos9610-acpm-ipc";
+			reg = <0x11900000 0x1000>,
+			      <0x02039000 0x15000>;
+			reg-names = "mailbox", "sram";
+			samsung,initdata-base = <0x6f00>;
+			samsung,stop-channel = <4>;
+
+			/* S2MPU09 on SPEEDY, owned by the APM (ACPM channel 2) */
+			pmic: pmic {
+				compatible = "samsung,s2mpu09-pmic";
+				samsung,acpm-ipc-channel = <2>;
+			};
+		};
+
+		/*
+		 * Cluster 0 watchdog (vendor exynos9610.dts watchdog_cl0).
+		 * PMU bit 23 lets it reset the chip; its bus clock gate is
+		 * CMU_PERI + 0x20cc. Clocked from the 26 MHz oscillator.
+		 */
+		watchdog@10050000 {
+			compatible = "samsung,exynos9610-wdt";
+			reg = <0x10050000 0x100>,
+			      <0x11860000 0x1000>,
+			      <0x10030000 0x4000>;
+			reg-names = "wdt", "pmu", "cmu";
+			samsung,pmu-bit = <23>;
+			samsung,cmu-gate-offset = <0x20cc>;
+			clock-frequency = <26000000>;
 		};
 	};
 };

@@ -154,6 +154,14 @@ config SIFIVE_OTP
 	  Enable support for reading and writing the eMemory OTP on the
 	  SiFive SoCs.
 
+config EXYNOS_ACPM_IPC
+	bool "Samsung Exynos 9610 ACPM IPC"
+	depends on MISC && ARM64
+	help
+	  Talk to the APM firmware of Samsung Exynos 9610/9611 SoCs through
+	  its SRAM queues and mailbox (polled). The APM owns the PMIC bus, so
+	  the S2MPU09 PMIC driver needs this.
+
 config SMSC_LPC47M
 	bool "LPC47M SMSC driver"
 

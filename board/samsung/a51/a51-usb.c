@@ -263,7 +263,7 @@ static int a51_usb_console_on(ulong secs, bool at_boot)
 	 * Wait for a host to give us an address. f_acm would wait forever,
 	 * so it is only switched on once a PC has answered.
 	 */
-	printf("\n  Waiting for a PC on USB (%lu s, volume key skips)\n", secs);
+	printf("\n  Waiting for a PC on USB (%lu s, any key skips)\n", secs);
 	a51_flush_keys();
 	start = get_timer(0);
 	do {
@@ -417,7 +417,7 @@ static int a51_usb_fastboot(bool ufs)
 		printf("  On the PC:  fastboot devices\n");
 		printf("              fastboot boot u-boot.bin\n");
 	}
-	printf("  Press a volume key to leave fastboot.\n\n");
+	printf("  Press a key to leave fastboot.\n\n");
 	a51_sync_video();
 	a51_flush_keys();
 
@@ -468,7 +468,7 @@ static int a51_usb_ums(void)
 	printf("  is now a disk on the PC, writable, with no protection.\n");
 	printf("  USB ID 0525:a4a5. Linux: lsblk. Windows: Disk Management\n");
 	printf("  (no drive letters: the partitions are not FAT/NTFS).\n");
-	printf("  Eject the disks on the PC, then press a volume key.\n\n");
+	printf("  Eject the disks on the PC, then press a key.\n\n");
 	a51_sync_video();
 	a51_flush_keys();
 
@@ -527,7 +527,7 @@ static int do_a51usb(struct cmd_tbl *cmdtp, int flag, int argc,
 U_BOOT_CMD(a51usb, 3, 0, do_a51usb,
 	   "USB serial console and fastboot on the A51",
 	   "console [secs] - start the USB serial console, waiting up to secs\n"
-	   "                 (default 30) for a PC; a volume key skips\n"
+	   "                 (default 30) for a PC; any key skips\n"
 	   "a51usb boot [secs]    - the same, but not if a volume key is held\n"
 	   "a51usb off            - back to the screen-only console\n"
 	   "a51usb fastboot       - fastboot over USB, RAM only\n"

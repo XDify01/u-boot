@@ -295,6 +295,14 @@ config PMIC_S2MPS11
 	  This driver provides access to I/O interface only.
 	  Binding info: doc/device-tree-bindings/pmic/s2mps11.txt
 
+config PMIC_S2MPU09
+	bool "Enable Driver Model for PMIC Samsung S2MPU09"
+	depends on DM_PMIC && EXYNOS_ACPM_IPC
+	help
+	  The Samsung S2MPU09 PMIC of Exynos 9610/9611 phones. It is reached
+	  through the APM firmware (ACPM IPC), not over I2C. This driver
+	  provides register access only.
+
 config DM_PMIC_SANDBOX
 	bool "Enable Driver Model for emulated Sandbox PMIC"
 	help

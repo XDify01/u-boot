@@ -364,6 +364,14 @@ config WDT_RENESAS_WWDT
 	help
 	  Enables Renesas window watchdog timer support.
 
+config WDT_EXYNOS9610
+	bool "Samsung Exynos 9610 watchdog timer support"
+	depends on WDT
+	help
+	  Enable the watchdog timer of Samsung Exynos 9610/9611 (and Exynos
+	  7/8 style) SoCs, where the PMU has to let a watchdog expiry reset
+	  the chip. The driver touches no register until it is started.
+
 config WDT_SANDBOX
 	bool "Enable Watchdog Timer support for Sandbox"
 	depends on SANDBOX && WDT
